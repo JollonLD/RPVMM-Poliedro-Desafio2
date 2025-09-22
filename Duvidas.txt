@@ -1,0 +1,14 @@
+1 - Outlier maio 2020
+2 - Perguntar o que acham da proposta
+3 - Mostrar análise notebook
+4 - Perguntar data da Base por Coleção se é do contrato ou se é outra coisa
+5 - Perguntar sobre significado das colunas base por Componente
+6 - Perguntar sobre quais regiões que demandam mais livros
+7 - O que gostariam de receber de resposta do modelo e quais são os interesses (Dashboard)
+
+
+Apresentação 29/09:
+- Usar notebook para explicar o que queremos analisar dos dados
+- Explicar solução do Dashboard e Interface
+- Quais modelos pretendemos usar
+- Quais testes 

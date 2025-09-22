@@ -1,0 +1,27 @@
+Como as datas não estão exatamente com intervalos iguais uma abordagem para poder usar um
+modelo de LSTM é manter apenas os eventos de compra, mas adiciona características que 
+informam o modelo sobre o tempo que passou. Assim, podemos treinar um modelo que possa
+ver em quais períodos são feitas as comprar para indicar ao usuário quando o estoque
+deve ser reposto e quanto que é o previsto para aquele período, podendo tomar decisões
+mais guiadas pelos dados, evitar acúmulo de material nos estoques e também possuir um
+estoque que satisfaça a demanda do momento. 
+
+Refinar modelo para que obtenha informações de sazonalidade 
+
+Problema: O reabastecimento de estoque é baseado em compras que ocorrem em intervalos de tempo irregulares, 
+dificultando a previsão de demanda e a otimização dos níveis de estoque. Isso pode levar a custos elevados 
+por excesso de material ou à perda de vendas por falta de produtos em períodos de alta demanda.
+
+Solução Proposta: Desenvolver um modelo de previsão utilizando uma rede neural Long Short-Term Memory (LSTM), 
+projetada para analisar dados sequenciais. A abordagem principal consiste em tratar cada compra como um evento 
+discreto e enriquecer os dados com características de tempo, como o intervalo em dias desde a compra anterior 
+e indicadores de sazonalidade (mês, período de volta às aulas).
+
+Objetivos e Benefícios: O modelo aprenderá os padrões temporais e de quantidade das compras para:
+
+    Prever a demanda futura: Estimar a quantidade de material que será comprada no próximo evento.
+
+    Otimizar o timing de reposição: Indicar os períodos mais prováveis para novas compras, permitindo um planejamento proativo.
+
+    Guiar decisões estratégicas: Fornecer previsões baseadas em dados para evitar o acúmulo desnecessário de material e garantir 
+    que o estoque seja suficiente para satisfazer a demanda sazonal do mercado.
