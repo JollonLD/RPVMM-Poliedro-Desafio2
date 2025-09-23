@@ -1,0 +1,15 @@
+Ideias:
+
+1 -     Criar coluna para representar tipo de cotação com valores para cada estagio do funil de vendas,
+    a partir desses valores criar a estimativa do quanto desse material de prospecção ou de contrato 
+    é efetivamente usado, por exemplo material de 'degustação' versus a taxa de conversão.
+
+2 -     Para perdas e falhas, estipular uma taxa histórica de perdas e usar essa porcentagem para calcular
+    o quanto de material adicional deverá ser produzido.
+
+3 -     A análise desses dados provavelmente revelará padrões: os pedidos aumentam no início do semestre? 
+    São mais comuns para certas disciplinas ou níveis de ensino? Com base nesses padrões, podem ser utilizados 
+    modelos de análise de séries temporais ou modelagem probabilística para prever o volume e o momento prováveis 
+    desses pedidos. Essa previsão não se torna parte do pedido de produção principal, mas sim um componente crítico 
+    para o cálculo do estoque de segurança 
+    

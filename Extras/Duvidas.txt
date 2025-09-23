@@ -2,10 +2,11 @@
 2 - Perguntar o que acham da proposta
 3 - Mostrar análise notebook
 4 - Perguntar data da Base por Coleção se é do contrato ou se é outra coisa
-5 - Perguntar sobre significado das colunas base por Componente
+5 - Perguntar sobre significado das colunas base por Componente (Momento, Segmento)
 6 - Perguntar sobre quais regiões que demandam mais livros
 7 - O que gostariam de receber de resposta do modelo e quais são os interesses (Dashboard)
-
+8 - Colunas Erro Base por Componente 
+9 - Livros de Degustação, Falhas e Perdas
 
 Apresentação 29/09:
 - Usar notebook para explicar o que queremos analisar dos dados
