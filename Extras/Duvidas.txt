@@ -13,3 +13,12 @@ Apresentação 29/09:
 - Explicar solução do Dashboard e Interface
 - Quais modelos pretendemos usar
 - Quais testes 
+
+
+
+
+Perguntars Dados:
+- Saber os momentos de entrega e prazos dos contrtos
+- saber limites inferiores e superiores
+- Saber historicamente quantos pedem a mais e pedem a menos
+- 
