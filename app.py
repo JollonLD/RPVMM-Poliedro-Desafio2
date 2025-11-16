@@ -1,10 +1,7 @@
 """Interface Streamlit para Previsão de Tiragem de Livros
 -------------------------------------------------------
-Sistema dinâmico que permite:
-- Seleção de ano-alvo (2025, 2026, etc.)
-- Upload de novos dados históricos
-- Retreinamento automático de modelos
-- Previsões com buffer de segurança (Regressão Quantílica)
+Sistema usando XGBoost com tunagem automática de hiperparâmetros
+Baseado em nova_base.ipynb
 
 Autor: Sistema de ML para Previsão de Tiragem
 Data: 2025
@@ -13,465 +10,583 @@ Data: 2025
 import streamlit as st
 import pandas as pd
 import numpy as np
-import joblib
+import pickle
+import xgboost as xgb
 from sklearn.preprocessing import LabelEncoder, StandardScaler
-from sklearn.pipeline import Pipeline
+from sklearn.model_selection import train_test_split, GridSearchCV
+from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+import plotly.graph_objects as go
 import warnings
 warnings.filterwarnings('ignore')
 
-# Imports condicionais para modelos
-try:
-    from lightgbm import LGBMRegressor
-    LGBM_AVAILABLE = True                                    
-except ImportError:
-    from sklearn.ensemble import GradientBoostingRegressor
-    LGBM_AVAILABLE = False
-    st.warning("⚠️ LightGBM não instalado. Usando GradientBoosting (mais lento). Instale com: pip install lightgbm")
-
 
 # ============================================================================
-# FUNÇÕES DE BACKEND
+# FUNÇÕES DE BACKEND - BASEADAS EM nova_base.ipynb
 # ============================================================================
 
 @st.cache_data
-def load_data(base_file, new_file=None):
-    """
-    Carrega dados base e opcionalmente concatena novos dados.
-    
-    Args:
-        base_file: Arquivo CSV/Excel com dados base (comp_agg) OU caminho string
-        new_file: Arquivo CSV/Excel opcional com dados novos (ex: 2025 real)
-    
-    Returns:
-        DataFrame combinado
-    """
-    # Carregar dados base (aceita tanto file object quanto string path)
-    if isinstance(base_file, str):
-        # É um caminho de arquivo
-        if base_file.endswith('.csv'):
-            df_base = pd.read_csv(base_file)
-        else:  # Excel
-            df_base = pd.read_excel(base_file)
-    else:
-        # É um file object (upload)
-        if base_file.name.endswith('.csv'):
-            df_base = pd.read_csv(base_file)
-        else:  # Excel
-            df_base = pd.read_excel(base_file)
-    
-    st.success(f"✓ Dados base carregados: {len(df_base)} registros")
-    
-    # Se há arquivo novo, concatenar
-    if new_file is not None:
-        if new_file.name.endswith('.csv'):
-            df_new = pd.read_csv(new_file)
-        else:
-            df_new = pd.read_excel(new_file)
-        
-        df_combined = pd.concat([df_base, df_new], ignore_index=True)
-        st.success(f"✓ Novos dados adicionados: +{len(df_new)} registros. Total: {len(df_combined)}")
-        return df_combined
-    
-    return df_base
+def load_data(file_path):
+    """Carrega dados do arquivo TiragemDados.csv"""
+    try:
+        data = pd.read_csv(file_path)
+        st.success(f"Dados carregados: {len(data)} registros")
+        return data
+    except Exception as e:
+        st.error(f"Erro ao carregar dados: {e}")
+        st.stop()
 
 
-def prepare_features_and_target(df, target_year):
+def prepare_pivot_data(data, target_year):
     """
-    Prepara features e target dinamicamente baseado no ano-alvo.
-    
-    ESTRATÉGIA CORRETA PARA PREVISÃO:
-    - Sempre treina com o ÚLTIMO ANO DISPONÍVEL que tem dados
-    - Prevê o ANO-ALVO (que pode não ter dados)
-    - Exemplo: Para prever 2026, treina com 2025 (usando 2022-2024 como features)
-    
-    Args:
-        df: DataFrame com dados (COLECAO, NOME_TRATADO, MOMENTO, anos históricos)
-        target_year: Ano a ser previsto (ex: 2025, 2026)
+    Prepara dados no formato pivot seguindo nova_base.ipynb
     
     Returns:
-        X, y, feature_names, encoders_dict, year_for_training, years_for_prediction
+        data_pivot: DataFrame pivotado pronto para treino
     """
-    df = df.copy()
+    # 1. Limpar dados
+    data = data.copy()
+    columns_to_drop = ['Unnamed: 0', 'SISTEMA DE ENSINO', 'QTD_INICIAL']
+    data = data.drop(columns=[col for col in columns_to_drop if col in data.columns], errors='ignore')
     
-    # 1. ENCODING DE VARIÁVEIS CATEGÓRICAS
-    encoder_colecao = LabelEncoder()
-    encoder_livro = LabelEncoder()
-    encoder_momento = LabelEncoder()
+    # 2. Criar pivot table
+    data_pivot = data.pivot_table(
+        index='NOME TRATADO',
+        columns='ANO LETIVO',
+        values='QTD_FINAL',
+        aggfunc='sum',
+        fill_value=0
+    )
     
-    df['colecao_enc'] = encoder_colecao.fit_transform(df['COLECAO'].astype(str))
-    df['nome_tratado_enc'] = encoder_livro.fit_transform(df['NOME_TRATADO'].astype(str))
-    df['momento_enc'] = encoder_momento.fit_transform(df['MOMENTO'].astype(str))
+    # Renomear colunas para fat_{ano}
+    data_pivot.columns = [f'fat_{int(col)}' for col in data_pivot.columns]
+    data_pivot = data_pivot.reset_index()
+    data_pivot = data_pivot.rename(columns={'NOME TRATADO': 'livro'})
     
-    # Salvar encoders para uso posterior
-    encoders_dict = {
-        'colecao': encoder_colecao,
-        'livro': encoder_livro,
-        'momento': encoder_momento
-    }
+    # 3. Verificar se target_year existe
+    target_col = f'fat_{target_year}'
+    if target_col not in data_pivot.columns:
+        st.warning(f"⚠️ Ano {target_year} não encontrado nos dados. Adicionando coluna vazia para previsão.")
+        data_pivot[target_col] = 0
     
-    # 2. FEATURES ESTÁTICAS BÁSICAS (não mudam com o ano)
-    feature_cols_static_basic = [
-        'colecao_enc', 
-        'nome_tratado_enc', 
-        'momento_enc',
-        'n_registros', 
-        'meses_por_momento'
-    ]
+    # 4. Calcular quartis (Q1, Q2, Q3) usando APENAS anos ANTERIORES ao target_year
+    # Exemplo: se target_year = 2025, usa apenas 2022-2024
+    colunas_fat = [col for col in data_pivot.columns 
+                   if col.startswith('fat_')]
     
-    # 3. IDENTIFICAR TODAS AS COLUNAS DE ANO DISPONÍVEIS
-    all_columns = df.columns.tolist()
-    year_columns = []
-    for col in all_columns:
-        try:
-            year_val = int(col)
-            if 2000 <= year_val <= 2100:
-                year_columns.append(col)
-        except (ValueError, TypeError):
-            continue
+    # Extrair anos e filtrar apenas os anteriores ao target_year
+    anos_disponiveis = []
+    for col in colunas_fat:
+        ano = int(col.replace('fat_', ''))
+        if ano < target_year:
+            anos_disponiveis.append(col)
     
-    year_columns = sorted(year_columns)
+    colunas_fat_anteriores = sorted(anos_disponiveis)
     
-    if not year_columns:
-        st.error("❌ Erro: Nenhuma coluna de ano encontrada no dataset")
+    if len(colunas_fat_anteriores) == 0:
+        st.error(f"❌ Nenhum histórico de faturamento anterior a {target_year} encontrado!")
+        st.info(f"Anos disponíveis nos dados: {', '.join([col.replace('fat_', '') for col in colunas_fat])}")
         st.stop()
     
-    # 4. ENCONTRAR O ÚLTIMO ANO COM DADOS REAIS PARA USAR COMO TARGET DE TREINO
-    year_for_training = None
-    for year in reversed(year_columns):
-        if df[year].sum() > 0:
-            year_for_training = int(year)
-            break
+    # Calcular quartis usando APENAS anos anteriores
+    data_pivot['Q1'] = data_pivot[colunas_fat_anteriores].apply(lambda row: row.quantile(0.25), axis=1)
+    data_pivot['Q2'] = data_pivot[colunas_fat_anteriores].apply(lambda row: row.quantile(0.50), axis=1)
+    data_pivot['Q3'] = data_pivot[colunas_fat_anteriores].apply(lambda row: row.quantile(0.75), axis=1)
+    data_pivot['ot'] = (data_pivot[f'fat_{target_year-1}'] * 1.1).round()
+    data_pivot['ps'] = (data_pivot[f'fat_{target_year-1}'] * 0.95).round()
     
-    if year_for_training is None:
-        st.error("❌ Erro: Nenhum ano no dataset tem dados válidos (todos zerados)")
-        st.stop()
+    st.info(f"""
+    📊 **Dados pivotados:**
+    - Total de livros: {len(data_pivot)}
+    - Anos históricos usados: {', '.join([col.replace('fat_', '') for col in colunas_fat_anteriores])}
+    - Ano alvo: {target_year}
+    - Anos disponíveis nos dados: {', '.join([col.replace('fat_', '') for col in sorted(colunas_fat)])}
+    """)
     
-    # 5. DETERMINAR FEATURES DE LAG BASEADO NO TARGET_YEAR (não no year_for_training!)
-    # Isso garante que o modelo treine com a MESMA quantidade de features que usará na previsão
+    print(data_pivot.head(20))
+
+    return data_pivot
+
+
+def encode_and_normalize_data(data_pivot, target_year):
+    """
+    Aplica Label Encoding e Normalização seguindo nova_base.ipynb
     
-    # TODOS os anos antes do target_year
-    anos_disponiveis_antes_target = [int(year) for year in year_columns if int(year) < target_year]
+    Returns:
+        X, y, label_encoder, scaler, scaler_y, data_pivot_encoded
+    """
+    data_pivot_encoded = data_pivot.copy()
+    target_col = f'fat_{target_year}'
     
-    if not anos_disponiveis_antes_target:
-        st.error(f"❌ Erro: Nenhum histórico disponível para prever {target_year}")
-        st.stop()
+    # 1. Label Encoding para 'livro'
+    label_encoder = LabelEncoder()
+    data_pivot_encoded['livro_encoded'] = label_encoder.fit_transform(data_pivot_encoded['livro'])
     
-    anos_lag_features = sorted(anos_disponiveis_antes_target)  # TODOS os anos disponíveis
-    feature_cols_lag = [str(ano) for ano in anos_lag_features]
+    # 2. Identificar colunas numéricas (todas exceto 'livro' e 'livro_encoded')
+    colunas_numericas = [col for col in data_pivot_encoded.columns 
+                         if col not in ['livro', 'livro_encoded']]
     
-    st.sidebar.write(f"**Anos usados como features**: {feature_cols_lag}")
-    st.sidebar.write(f"**Treino**: {feature_cols_lag} → {year_for_training}")
-    st.sidebar.write(f"**Previsão**: {feature_cols_lag} → {target_year}")
+    # 3. Normalização com StandardScaler
+    scaler = StandardScaler()
+    data_pivot_encoded[colunas_numericas] = scaler.fit_transform(data_pivot_encoded[colunas_numericas])
     
-    # 6. ADICIONAR FEATURE DE CONTRATO DINÂMICA
-    # Criar coluna de contrato para o ano de treino
-    contrato_col_name = f'contrato_{year_for_training}'
+    # 4. Scaler específico para y (desnormalizar previsões)
+    scaler_y = StandardScaler()
+    scaler_y.fit(data_pivot[[target_col]])
     
-    if contrato_col_name in df.columns:
-        st.sidebar.write(f"✅ Usando contrato específico: {contrato_col_name}")
-        # Criar cópia da coluna de contrato do ano de treino
-        df['contrato_atual'] = df[contrato_col_name].fillna(0)
-    elif 'contrato_per_momento' in df.columns:
-        st.sidebar.write(f"⚠️ Usando contrato médio (fallback)")
-        df['contrato_atual'] = df['contrato_per_momento'].fillna(0)
-    else:
-        st.sidebar.write(f"⚠️ Sem dados de contrato")
-        df['contrato_atual'] = 0
+    # 5. Preparar X e y
+    X = data_pivot_encoded.drop(columns=['livro', target_col])
+    y = data_pivot_encoded[target_col]
     
-    # 7. PREPARAR NOMES DE FEATURES (features básicas + contrato dinâmico + anos de lag)
-    feature_cols_static = feature_cols_static_basic + ['contrato_atual']
-    feature_names = feature_cols_static + feature_cols_lag
-    
-    # 8. PREPARAR DADOS DE TREINO
-    X = df[feature_names].copy()
-    y = df[str(year_for_training)].copy()
-    
-    # 9. TRATAMENTO DE MISSING VALUES
-    X = X.fillna(0).astype(float)
-    y = y.fillna(0).astype(float)
-    
-    # 10. INFORMAÇÕES DE DEBUG
-    if target_year == year_for_training:
-        st.info(f"""
-        **🎯 Previsão para {target_year} (ano com dados reais):**
-        - 📊 Target de treino: **{year_for_training}**
-        - 📈 Features lag: **{', '.join(feature_cols_lag)}**
-        - 📦 Total de features: {len(feature_names)}
-        - 📝 Registros válidos (y > 0): {(y > 0).sum()}
-        """)
-    else:
-        st.info(f"""
-        **🎯 Previsão para {target_year} (ano futuro SEM dados):**
-        - 📊 Treinando com ano: **{year_for_training}** (último ano com dados)
-        - 📈 Features lag: **{', '.join(feature_cols_lag)}**
-        - 🔮 Target treino: {year_for_training} | Target previsão: {target_year}
-        - 📦 Total de features: {len(feature_names)}
-        - 📝 Registros válidos (y > 0): {(y > 0).sum()}
-        
-        **💡 Estratégia**: Modelo aprende padrão usando {year_for_training}, 
-        depois aplica para prever {target_year} com as mesmas features.
-        """)
-    
-    return X, y, feature_names, feature_names, encoders_dict, year_for_training, feature_cols_lag
-    
-    # 7. PREPARAR DADOS DE TREINO
-    feature_names_training = feature_cols_static + feature_cols_lag_training
-    X = df[feature_names_training].copy()
-    y = df[str(year_for_training)].copy()
-    
-    # 8. PREPARAR NOMES DE FEATURES PARA PREVISÃO (quando for prever target_year)
-    feature_names_prediction = feature_cols_static + feature_cols_lag_prediction
-    
-    # 9. TRATAMENTO DE MISSING VALUES
-    X = X.fillna(0).astype(float)
-    y = y.fillna(0).astype(float)
-    
-    # 10. INFORMAÇÕES DE DEBUG
-    if target_year == year_for_training:
-        st.info(f"""
-        **🎯 Previsão para {target_year} (ano com dados reais):**
-        - 📊 Target de treino: **{year_for_training}**
-        - 📈 Features para treino: **{', '.join(feature_cols_lag_training)}**
-        - � Features para previsão: **{', '.join(feature_cols_lag_prediction)}**
-        - 📦 Total de features: {len(feature_names_training)}
-        - 📝 Registros válidos (y > 0): {(y > 0).sum()}
-        """)
-    else:
-        st.info(f"""
-        **🎯 Previsão para {target_year} (ano futuro):**
-        - 📊 Treinando com ano: **{year_for_training}** (último ano com dados)
-        - � Features para treino: **{', '.join(feature_cols_lag_training)}** → {year_for_training}
-        - 🔮 Features para previsão: **{', '.join(feature_cols_lag_prediction)}** → {target_year}
-        - 📦 Total de features: {len(feature_names_training)}
-        - 📝 Registros válidos (y > 0): {(y > 0).sum()}
-        
-        **💡 Estratégia**: Modelo aprende a prever {year_for_training} usando {len(feature_cols_lag_training)} anos de histórico,
-        depois aplica esse conhecimento usando {len(feature_cols_lag_prediction)} anos para prever {target_year}.
-        """)
-    
-    return X, y, feature_names_training, feature_names_prediction, encoders_dict, year_for_training, feature_cols_lag_prediction
+    return X, y, label_encoder, scaler, scaler_y, data_pivot_encoded
 
 
 @st.cache_resource
-def train_models(X, y, target_year, year_for_training):
+def train_xgboost_with_tuning(_X, _y, target_year):
     """
-    Treina dois modelos:
-    1. Modelo de Média: Prevê o valor mais provável (MSE)
-    2. Modelo de Segurança: Prevê o percentil 75 (buffer para evitar ruptura)
+    Treina modelo XGBoost com tunagem de hiperparâmetros
+    Segue a mesma lógica de nova_base.ipynb
     
     Args:
-        X: Features (anos históricos + estáticas)
-        y: Target (ano usado para treino)
-        target_year: Ano que queremos prever
-        year_for_training: Ano real usado como target no treino
+        _X: Features normalizadas
+        _y: Target normalizado
+        target_year: Ano alvo
     
     Returns:
-        dict com modelos treinados e metadados
+        dict com modelo treinado, parâmetros e métricas
     """
-    with st.spinner(f'🔄 Treinando modelos (treino: {year_for_training}, previsão: {target_year})...'):
-        
-        # Remover registros com target zerado (dados inválidos)
-        mask_valid = y > 0
-        X_train = X[mask_valid]
-        y_train = y[mask_valid]
-        
-        if len(X_train) == 0:
-            st.error(f"❌ Erro: Todos os registros do ano {year_for_training} estão zerados")
-            st.info("Verifique se o dataset contém dados válidos.")
-            st.stop()
-        
-        st.success(f"✅ Dados de treino: {len(X_train)} registros válidos (removidos {len(X) - len(X_train)} com y=0)")
-        
-        # MODELO 1: MÉDIA (Previsão mais provável)
-        if LGBM_AVAILABLE:
-            modelo_media = LGBMRegressor(
-                objective='regression',
-                n_estimators=300,
-                learning_rate=0.1,
-                max_depth=5,
-                random_state=42,
-                verbose=-1
-            )
-        else:
-            modelo_media = GradientBoostingRegressor(
-                loss='squared_error',
-                n_estimators=300,
-                learning_rate=0.1,
-                max_depth=5,
-                random_state=42
-            )
-        
-        # Pipeline com scaler
-        pipeline_media = Pipeline([
-            ('scaler', StandardScaler()),
-            ('model', modelo_media)
-        ])
-        pipeline_media.fit(X_train, y_train)
-        
-        # MODELO 2: SEGURANÇA (Percentil 75 - Buffer para cima)
-        if LGBM_AVAILABLE:
-            modelo_seguranca = LGBMRegressor(
-                objective='quantile',
-                alpha=0.75,  # Percentil 75
-                n_estimators=300,
-                learning_rate=0.1,
-                max_depth=5,
-                random_state=42,
-                verbose=-1
-            )
-        else:
-            modelo_seguranca = GradientBoostingRegressor(
-                loss='quantile',
-                alpha=0.75,  # Percentil 75
-                n_estimators=300,
-                learning_rate=0.1,
-                max_depth=5,
-                random_state=42
-            )
-        
-        # Pipeline com scaler
-        pipeline_seguranca = Pipeline([
-            ('scaler', StandardScaler()),
-            ('model', modelo_seguranca)
-        ])
-        pipeline_seguranca.fit(X_train, y_train)
-        
-        # Calcular métricas no conjunto de treino (para validação)
-        from sklearn.metrics import mean_absolute_error, r2_score
-        
-        pred_media_train = pipeline_media.predict(X_train)
-        mae_media = mean_absolute_error(y_train, pred_media_train)
-        r2_media = r2_score(y_train, pred_media_train)
-        
-        pred_seg_train = pipeline_seguranca.predict(X_train)
-        mae_seg = mean_absolute_error(y_train, pred_seg_train)
-        erro_medio_seg = (pred_seg_train - y_train).mean()
-        
-        st.success(f"""
-        ✅ **Modelos treinados com sucesso!**
-        
-        **Modelo Média (mais acurado):**
-        - MAE: {mae_media:.2f}
-        - R²: {r2_media:.3f}
-        
-        **Modelo Segurança (buffer conservador):**
-        - MAE: {mae_seg:.2f}
-        - Erro Médio: {erro_medio_seg:+.2f} ({"positivo = buffer de segurança" if erro_medio_seg > 0 else "verificar"})
-        """)
-        
-    # Retornar features corretas (as que foram realmente usadas no treino)
-    # Nota: salvamos feature_names_train (usado no treino) e feature_names_pred (para previsão)
-    # Como estamos no escopo da função, precisamos receber isso como parâmetro
+    # Converter para numpy arrays
+    x_pivot = _X.values
+    y_pivot = _y.values
     
-    return {
-        'media': pipeline_media,
-        'seguranca': pipeline_seguranca,
-        'target_year': target_year,
-        'year_for_training': year_for_training,
-        'metrics': {
-            'mae_media': mae_media,
-            'r2_media': r2_media,
-            'mae_seguranca': mae_seg,
-            'erro_medio_seguranca': erro_medio_seg
-        }
-    }
-
-
-def make_prediction(df, models_dict, encoders, inputs, target_year):
-    """
-    Faz previsão para uma combinação específica de Coleção/Livro/Momento.
-    
-    Args:
-        df: DataFrame completo
-        models_dict: Dicionário com modelos treinados
-        encoders: Dicionário com LabelEncoders
-        inputs: dict com {'Coleção': ..., 'Livro': ..., 'Momento': ...}
-        target_year: Ano-alvo
-    
-    Returns:
-        pred_media, pred_seguranca, info_dict (com histórico)
-    """
-    # 1. LOCALIZAR A LINHA CORRESPONDENTE AOS INPUTS
-    mask = (
-        (df['COLECAO'] == inputs['Coleção']) & 
-        (df['NOME_TRATADO'] == inputs['Livro']) & 
-        (df['MOMENTO'] == inputs['Momento'])
+    # 1. Split treino/val/teste (70/15/15)
+    x_train, x_temp, y_train, y_temp = train_test_split(
+        x_pivot, y_pivot, test_size=0.3, random_state=42
+    )
+    x_val, x_test, y_val, y_test = train_test_split(
+        x_temp, y_temp, test_size=0.5, random_state=42
     )
     
-    if mask.sum() == 0:
-        st.error("❌ Combinação não encontrada no dataset!")
-        return None, None, None
+    st.info(f"""
+    📊 **Divisão dos dados:**
+    - Treino: {x_train.shape[0]} amostras
+    - Validação: {x_val.shape[0]} amostras
+    - Teste: {x_test.shape[0]} amostras
+    """)
     
-    row = df[mask].iloc[0]
+    # 2. Parâmetros iniciais (ajustados para reduzir overfitting)
+    objective = "reg:squarederror"
+    seed = 42
+    n_estimators = 500
+    learning_rate = 0.01
+    gamma = 1.0
+    subsample = 0.7
+    colsample_bytree = 0.7
+    reg_alpha = 10
+    reg_lambda = 10
     
-    # 2. PREPARAR FEATURES CATEGÓRICAS (ENCODADAS)
-    try:
-        colecao_enc = encoders['colecao'].transform([inputs['Coleção']])[0]
-        livro_enc = encoders['livro'].transform([inputs['Livro']])[0]
-        momento_enc = encoders['momento'].transform([inputs['Momento']])[0]
-    except ValueError as e:
-        st.error(f"❌ Erro ao codificar inputs: {e}")
-        st.info("Verifique se a combinação selecionada está presente no dataset usado para treino.")
-        return None, None, None
-    
-    # 3. FEATURES ESTÁTICAS
-    n_registros = row['n_registros']
-    meses_por_momento = row['meses_por_momento']
-    
-    # 3b. FEATURE DE CONTRATO DINÂMICA
-    # Usar contrato do ano de previsão se disponível
-    contrato_col_name = f'contrato_{target_year}'
-    if contrato_col_name in row.index and pd.notna(row[contrato_col_name]):
-        contrato_atual = row[contrato_col_name]
-    elif 'contrato_per_momento' in row.index:
-        contrato_atual = row['contrato_per_momento']
-    else:
-        contrato_atual = 0
-    
-    # 4. FEATURES DE LAG (DINÂMICAS) - Usar feature_cols_lag do models_dict
-    # Esses são TODOS os anos anteriores ao target_year
-    feature_cols_lag = models_dict.get('feature_cols_lag', [])
-    
-    if not feature_cols_lag:
-        # Fallback para compatibilidade com versões antigas
-        feature_names_pred = models_dict.get('feature_names_pred', models_dict.get('features', []))
-        static_features = ['colecao_enc', 'nome_tratado_enc', 'momento_enc', 'n_registros', 'meses_por_momento', 'contrato_atual']
-        feature_cols_lag = [f for f in feature_names_pred if f not in static_features]
-    
-    # Extrair valores de lag do DataFrame
-    lag_values = [row[year_col] if year_col in row.index else 0 for year_col in feature_cols_lag]
-    
-    # 5. MONTAR VETOR DE FEATURES NA ORDEM CORRETA
-    # Ordem: [features estáticas] + [contrato dinâmico] + [todos os anos de lag na ordem usada no treino]
-    feature_vector = np.array([[
-        colecao_enc,
-        livro_enc,
-        momento_enc,
-        n_registros,
-        meses_por_momento,
-        contrato_atual,  # Feature dinâmica de contrato
-        *lag_values  # Expande todos os valores de lag dinamicamente
-    ]])
-    
-    # 6. FAZER PREDIÇÕES
-    pred_media = models_dict['media'].predict(feature_vector)[0]
-    pred_seguranca = models_dict['seguranca'].predict(feature_vector)[0]
-    
-    # 7. INFORMAÇÕES ADICIONAIS PARA EXIBIR
-    # Criar dicionário de histórico com TODOS os anos de lag
-    historico_dict = {}
-    for year_col, value in zip(feature_cols_lag, lag_values):
-        historico_dict[year_col] = value
-    
-    info_dict = {
-        'historico': historico_dict,
-        'contrato': contrato_atual,  # Contrato do ano específico
-        'n_registros': n_registros,
-        'buffer': pred_seguranca - pred_media,
-        'buffer_pct': ((pred_seguranca - pred_media) / pred_media * 100) if pred_media > 0 else 0
+    parameters = {
+        'objective': objective,
+        'seed': seed,
+        'n_estimators': n_estimators,
+        'learning_rate': learning_rate,
+        'gamma': gamma,
+        'subsample': subsample,
+        'colsample_bytree': colsample_bytree,
+        'reg_alpha': reg_alpha,
+        'reg_lambda': reg_lambda
     }
     
-    return pred_media, pred_seguranca, info_dict
+    scores = []
+    
+    # ETAPA 1: max_depth e min_child_weight
+    cv_params = {
+        'max_depth': [2, 3, 4],
+        'min_child_weight': [5, 7, 10, 15]
+    }
+    
+    gbm = GridSearchCV(
+        xgb.XGBRegressor(**parameters),
+        param_grid=cv_params,
+        scoring="neg_mean_squared_error",
+        cv=5,
+        verbose=0
+    )
+    gbm.fit(x_train, y_train)
+    
+    max_depth = gbm.best_params_['max_depth']
+    min_child_weight = gbm.best_params_['min_child_weight']
+    parameters['max_depth'] = max_depth
+    parameters['min_child_weight'] = min_child_weight
+    scores.append(gbm.best_score_)
+    
+    # ETAPA 2: Refinamento
+    cv_params = {
+        'max_depth': [max_depth-1, max_depth, max_depth+1],
+        'min_child_weight': [max(1, min_child_weight-1), min_child_weight, min_child_weight+1]
+    }
+    
+    gbm = GridSearchCV(
+        xgb.XGBRegressor(**parameters),
+        param_grid=cv_params,
+        scoring="neg_mean_squared_error",
+        cv=5,
+        verbose=0
+    )
+    gbm.fit(x_train, y_train)
+    
+    max_depth = gbm.best_params_['max_depth']
+    min_child_weight = gbm.best_params_['min_child_weight']
+    parameters['max_depth'] = max_depth
+    parameters['min_child_weight'] = min_child_weight
+    scores.append(gbm.best_score_)
+    
+    # ETAPA 3: gamma
+    cv_params = {'gamma': [i/10.0 for i in range(0, 10, 2)]}
+    
+    gbm = GridSearchCV(
+        xgb.XGBRegressor(
+            objective=objective, seed=seed, n_estimators=n_estimators,
+            max_depth=max_depth, min_child_weight=min_child_weight,
+            learning_rate=learning_rate, subsample=subsample,
+            colsample_bytree=colsample_bytree, reg_alpha=reg_alpha,
+            reg_lambda=reg_lambda
+        ),
+        param_grid=cv_params,
+        scoring="neg_mean_squared_error",
+        cv=5,
+        verbose=0
+    )
+    gbm.fit(x_train, y_train)
+    
+    gamma = gbm.best_params_['gamma']
+    parameters['gamma'] = gamma
+    scores.append(gbm.best_score_)
+    
+    # ETAPA 4: subsample e colsample_bytree
+    cv_params = {
+        'subsample': [i/10.0 for i in range(5, 9)],
+        'colsample_bytree': [i/10.0 for i in range(5, 9)]
+    }
+    
+    gbm = GridSearchCV(
+        xgb.XGBRegressor(
+            objective=objective, seed=seed, n_estimators=n_estimators,
+            max_depth=max_depth, min_child_weight=min_child_weight,
+            learning_rate=learning_rate, gamma=gamma,
+            reg_alpha=reg_alpha, reg_lambda=reg_lambda
+        ),
+        param_grid=cv_params,
+        scoring="neg_mean_squared_error",
+        cv=5,
+        verbose=0
+    )
+    gbm.fit(x_train, y_train)
+    
+    subsample = gbm.best_params_['subsample']
+    colsample_bytree = gbm.best_params_['colsample_bytree']
+    parameters['subsample'] = subsample
+    parameters['colsample_bytree'] = colsample_bytree
+    scores.append(gbm.best_score_)
+    
+    # ETAPA 5: Regularização
+    cv_params = {
+        'reg_alpha': [1e-5, 1e-2, 0.1, 1, 10],
+        'reg_lambda': [1e-5, 1e-2, 0.1, 1, 10]
+    }
+    
+    gbm = GridSearchCV(
+        xgb.XGBRegressor(
+            objective=objective, seed=seed, n_estimators=n_estimators,
+            max_depth=max_depth, min_child_weight=min_child_weight,
+            learning_rate=learning_rate, gamma=gamma,
+            colsample_bytree=colsample_bytree, subsample=subsample
+        ),
+        param_grid=cv_params,
+        scoring="neg_mean_squared_error",
+        cv=5,
+        verbose=0
+    )
+    gbm.fit(x_train, y_train)
+    
+    reg_alpha = gbm.best_params_['reg_alpha']
+    reg_lambda = gbm.best_params_['reg_lambda']
+    parameters['reg_alpha'] = reg_alpha
+    parameters['reg_lambda'] = reg_lambda
+    scores.append(gbm.best_score_)
+    
+    # 3. Treinar modelo final com parâmetros otimizados
+    trainDMat = xgb.DMatrix(data=x_train, label=y_train)
+    valDMat = xgb.DMatrix(data=x_val, label=y_val)
+    testDMat = xgb.DMatrix(data=x_test, label=y_test)
+    
+    parameters['eta'] = learning_rate
+    parameters['eval_metric'] = 'rmse'
+    
+    num_boost_round = 3000
+    early_stopping_rounds = 10
+    
+    # Cross-validation para encontrar melhor número de árvores
+    xgbCV = xgb.cv(
+        params=parameters,
+        dtrain=trainDMat,
+        num_boost_round=num_boost_round,
+        nfold=5,
+        metrics={'rmse'},
+        early_stopping_rounds=early_stopping_rounds,
+        verbose_eval=False,
+        seed=seed
+    )
+    
+    num_boost_round = len(xgbCV)
+    
+    # Treinar modelo final
+    xgbFinal = xgb.train(
+        params=parameters,
+        dtrain=trainDMat,
+        num_boost_round=num_boost_round,
+        evals=[(trainDMat, 'train'), (valDMat, 'val'), (testDMat, 'test')],
+        verbose_eval=False
+    )
+    
+    # 4. Calcular métricas
+    y_train_pred = xgbFinal.predict(trainDMat)
+    y_val_pred = xgbFinal.predict(valDMat)
+    y_test_pred = xgbFinal.predict(testDMat)
+    
+    metrics = {
+        'train': {
+            'mse': mean_squared_error(y_train, y_train_pred),
+            'rmse': mean_squared_error(y_train, y_train_pred)**0.5,
+            'mae': mean_absolute_error(y_train, y_train_pred),
+            'r2': r2_score(y_train, y_train_pred)
+        },
+        'val': {
+            'mse': mean_squared_error(y_val, y_val_pred),
+            'rmse': mean_squared_error(y_val, y_val_pred)**0.5,
+            'mae': mean_absolute_error(y_val, y_val_pred),
+            'r2': r2_score(y_val, y_val_pred)
+        },
+        'test': {
+            'mse': mean_squared_error(y_test, y_test_pred),
+            'rmse': mean_squared_error(y_test, y_test_pred)**0.5,
+            'mae': mean_absolute_error(y_test, y_test_pred),
+            'r2': r2_score(y_test, y_test_pred)
+        }
+    }
+    
+    st.success(f"""
+    ✅ **Modelo XGBoost treinado com sucesso!**
+    
+    **Parâmetros Finais:**
+    - max_depth: {parameters['max_depth']}
+    - min_child_weight: {parameters['min_child_weight']}
+    - gamma: {parameters['gamma']}
+    - subsample: {parameters['subsample']}
+    - colsample_bytree: {parameters['colsample_bytree']}
+    - reg_alpha: {parameters['reg_alpha']}
+    - reg_lambda: {parameters['reg_lambda']}
+    - n_trees: {num_boost_round}
+    
+    **Métricas no Teste:**
+    - RMSE: {metrics['test']['rmse']:.4f}
+    - MAE: {metrics['test']['mae']:.4f}
+    - R²: {metrics['test']['r2']:.4f}
+    """)
+    
+    return {
+        'model': xgbFinal,
+        'parameters': parameters,
+        'metrics': metrics,
+        'scores_evolution': scores,
+        'target_year': target_year,
+        'num_trees': num_boost_round
+    }
+
+
+def predict_all_books(data_pivot, label_encoder, scaler, scaler_y, model_dict, X_columns):
+    """
+    Faz previsões para TODOS os livros de uma vez
+    
+    Args:
+        data_pivot: DataFrame original (não normalizado)
+        label_encoder: LabelEncoder do livro
+        scaler: StandardScaler das features
+        scaler_y: StandardScaler do target
+        model_dict: Dicionário com modelo treinado
+        X_columns: Lista de colunas usadas no treino
+    
+    Returns:
+        DataFrame com todas as previsões
+    """
+    target_year = model_dict['target_year']
+    target_col = f'fat_{target_year}'
+    
+    resultados = []
+    
+    for idx in range(len(data_pivot)):
+        livro_nome = data_pivot.iloc[idx]['livro']
+        livro_original = data_pivot.iloc[[idx]].copy()
+        
+        # Encoding e normalização
+        livro_temp = livro_original.copy()
+        livro_temp['livro_encoded'] = label_encoder.transform(livro_temp['livro'])
+        
+        colunas_para_normalizar = [col for col in livro_temp.columns 
+                                   if col not in ['livro', 'livro_encoded']]
+        livro_temp[colunas_para_normalizar] = scaler.transform(
+            livro_temp[colunas_para_normalizar]
+        )
+        
+        # Fazer previsão
+        X_livro = livro_temp[X_columns].values
+        dmatrix = xgb.DMatrix(data=X_livro)
+        pred_normalizada = model_dict['model'].predict(dmatrix)[0]
+        pred_real = scaler_y.inverse_transform([[pred_normalizada]])[0][0]
+        
+        # Debug apenas para o primeiro livro
+        if idx == 0:
+            print(f"\n=== DEBUG PRIMEIRA PREVISÃO ===")
+            print(f"Livro: {livro_nome}")
+            print(f"pred_normalizada: {pred_normalizada}")
+            print(f"pred_real: {pred_real}")
+            print(f"X_livro shape: {X_livro.shape}")
+            print(f"X_columns: {X_columns}")
+            print(f"scaler_y mean: {scaler_y.mean_}")
+            print(f"scaler_y scale: {scaler_y.scale_}")
+        
+        # Valor real
+        valor_real = livro_original[target_col].values[0] if target_col in livro_original.columns else 0
+        tem_valor_real = valor_real > 0
+        
+        # Pegar ano anterior para comparação
+        ano_anterior = target_year - 1
+        ano_anterior_col = f'fat_{ano_anterior}'
+        valor_ano_anterior = livro_original[ano_anterior_col].values[0] if ano_anterior_col in livro_original.columns else 0
+        
+        # Calcular cenários otimista e pessimista
+        if valor_ano_anterior > 0:
+            tiragem_otimista = valor_ano_anterior * 1.05   # +5%
+            tiragem_pessimista = valor_ano_anterior * 0.95  # -5%
+            variacao_percentual = ((pred_real / valor_ano_anterior) - 1) * 100
+        else:
+            tiragem_otimista = None
+            tiragem_pessimista = None
+            variacao_percentual = None
+        
+        # Erro (se houver valor real)
+        erro_absoluto = abs(pred_real - valor_real) if tem_valor_real else None
+        erro_percentual = (erro_absoluto / valor_real * 100) if tem_valor_real and valor_real > 0 else None
+        
+        resultados.append({
+            'Livro': livro_nome,
+            f'Previsão {target_year}': round(pred_real, 0),
+            f'Real {target_year}': round(valor_real, 0) if tem_valor_real else None,
+            f'Base {ano_anterior}': round(valor_ano_anterior, 0) if valor_ano_anterior > 0 else None,
+            'Variação %': round(variacao_percentual, 2) if variacao_percentual is not None else None,
+            'Tiragem Otimista (+5%)': round(tiragem_otimista, 0) if tiragem_otimista is not None else None,
+            'Tiragem Pessimista (-5%)': round(tiragem_pessimista, 0) if tiragem_pessimista is not None else None,
+            'Erro Absoluto': round(erro_absoluto, 0) if erro_absoluto is not None else None,
+            'Erro %': round(erro_percentual, 2) if erro_percentual is not None else None,
+            'Q1': round(livro_original['Q1'].values[0], 0),
+            'Q2': round(livro_original['Q2'].values[0], 0),
+            'Q3': round(livro_original['Q3'].values[0], 0)
+        })
+        
+        # Debug para os primeiros 3 livros
+        if idx < 3:
+            print(f"Livro {idx}: {livro_nome[:30]} -> Previsão: {pred_real:.2f}")
+    
+    print(f"\n=== FIM DEBUG - Total de {len(resultados)} previsões geradas ===\n")
+    return pd.DataFrame(resultados)
+
+
+def predict_for_book(livro_nome, data_pivot, data_pivot_encoded, label_encoder, 
+                     scaler, scaler_y, model_dict, X_columns):
+    """
+    Faz previsão para um livro específico
+    
+    Args:
+        livro_nome: Nome do livro
+        data_pivot: DataFrame original (não normalizado)
+        data_pivot_encoded: DataFrame normalizado
+        label_encoder: LabelEncoder do livro
+        scaler: StandardScaler das features
+        scaler_y: StandardScaler do target
+        model_dict: Dicionário com modelo treinado
+        X_columns: Lista de colunas usadas no treino
+    
+    Returns:
+        pred_real, info_dict
+    """
+    # 1. Verificar se livro existe
+    if livro_nome not in data_pivot['livro'].values:
+        st.error(f"❌ Livro '{livro_nome}' não encontrado!")
+        return None, None
+    
+    # 2. Encontrar índice do livro
+    idx_livro = data_pivot[data_pivot['livro'] == livro_nome].index[0]
+    
+    # 3. Buscar dados originais (não normalizados)
+    livro_original = data_pivot.iloc[[idx_livro]].copy()
+    
+    # 4. Criar versão para encoding/normalização
+    livro_temp = livro_original.copy()
+    
+    # 5. Encoding do livro
+    livro_temp['livro_encoded'] = label_encoder.transform(livro_temp['livro'])
+    
+    # 6. Normalizar colunas numéricas
+    colunas_para_normalizar = [col for col in livro_temp.columns 
+                               if col not in ['livro', 'livro_encoded']]
+    
+    livro_temp[colunas_para_normalizar] = scaler.transform(
+        livro_temp[colunas_para_normalizar]
+    )
+    
+    # 7. Selecionar features corretas (mesmas do X de treino)
+    X_livro = livro_temp[X_columns].values
+    
+    # 8. Fazer previsão (normalizada)
+    dmatrix = xgb.DMatrix(data=X_livro)
+    pred_normalizada = model_dict['model'].predict(dmatrix)[0]
+    
+    # 9. Desnormalizar previsão
+    pred_real = scaler_y.inverse_transform([[pred_normalizada]])[0][0]
+    
+    # 10. Informações do livro
+    target_year = model_dict['target_year']
+    target_col = f'fat_{target_year}'
+    
+    # Verificar se valor real existe e é diferente de 0
+    valor_real = livro_original[target_col].values[0] if target_col in livro_original.columns else 0
+    tem_valor_real = valor_real > 0
+    
+    # Construir histórico (apenas anos com dados)
+    colunas_fat = [col for col in livro_original.columns if col.startswith('fat_')]
+    historico = {}
+    for col in sorted(colunas_fat):
+        ano = col.replace('fat_', '')
+        valor = livro_original[col].values[0]
+        # Incluir no histórico apenas se tiver valor
+        if valor > 0 or int(ano) < target_year:
+            historico[ano] = valor
+    
+    info_dict = {
+        'livro': livro_nome,
+        'previsao': pred_real,
+        'valor_real': valor_real,
+        'tem_valor_real': tem_valor_real,
+        'erro_absoluto': abs(pred_real - valor_real) if tem_valor_real else None,
+        'erro_percentual': abs(pred_real - valor_real) / valor_real * 100 if tem_valor_real else None,
+        'Q1': livro_original['Q1'].values[0],
+        'Q2': livro_original['Q2'].values[0],
+        'Q3': livro_original['Q3'].values[0],
+        'ot': livro_original['ot'].values[0],
+        'ps': livro_original['ps'].values[0],
+        'historico': historico
+    }
+    
+    return pred_real, info_dict
 
 
 # ============================================================================
@@ -479,314 +594,595 @@ def make_prediction(df, models_dict, encoders, inputs, target_year):
 # ============================================================================
 
 def main():
-    # CONFIGURAÇÃO DA PÁGINA
+    # Configuração da página
     st.set_page_config(
-        page_title="Modelo Previsão de Tiragem",
+        page_title="Previsão de Tiragem - XGBoost",
         page_icon="📚",
-        layout="wide",
-        initial_sidebar_state="collapsed"
+        layout="wide"
     )
     
-    # ========================================================================
-    # HEADER PRINCIPAL
-    # ========================================================================
-    st.title("📚 Modelo Previsão de Tiragem")
-    st.markdown("Sistema inteligente para previsão de tiragem com dois modelos: **Média** (acurado) e **Segurança** (buffer P75)")
-    
-    # Controles no header
-    col1, col2, col3, col4 = st.columns([2, 2, 2, 2])
-    
-    with col1:
-        # Botão para gerar dados base automaticamente
-        if st.button("🔄 Gerar Dados Base", help="Processa os CSVs originais e gera dados_base.csv"):
-            with st.spinner("Gerando dados base..."):
-                import subprocess
-                result = subprocess.run(
-                    ["python", "scripts/export_comp_agg.py"],
-                    capture_output=True,
-                    text=True,
-                    cwd="/home/pierrot/Documents/RPVMM-Poliedro-Desafio2"
-                )
-                if result.returncode == 0:
-                    st.success("✅ Dados base gerados com sucesso!")
-                    # Limpar cache para recarregar dados
-                    st.cache_data.clear()
-                    st.rerun()
-                else:
-                    st.error(f"❌ Erro ao gerar dados: {result.stderr}")
-    
-    with col2:
-        # Seleção do ano-alvo
-        current_year = 2025
-        target_year = st.selectbox(
-            "🎯 Ano-alvo",
-            options=[current_year, current_year + 1, current_year + 2],
-            help="Ano para fazer a previsão"
-        )
-    
-    with col3:
-        # Upload opcional de novos dados
-        new_file = st.file_uploader(
-            "📁 Novos Dados (Opcional)",
-            type=["csv", "xlsx"],
-            help="Adicione dados novos (ex: 2025 real para prever 2026)"
-        )
-    
-    with col4:
-        # Status do modelo
-        if 'models_dict' in st.session_state and 'target_year' in st.session_state:
-            if st.session_state['target_year'] == target_year:
-                st.success(f"✅ Modelo: {target_year}")
-            else:
-                st.warning(f"⚠️ Retreinar p/ {target_year}")
-        else:
-            st.info("ℹ️ Modelo não treinado")
-    
+    st.title("📚 Sistema de Previsão de Tiragem")
+    st.markdown("**Modelo XGBoost com Tunagem Automática de Hiperparâmetros**")
     st.markdown("---")
     
     # ========================================================================
-    # AUTO-CARREGAR DADOS BASE
+    # SIDEBAR - CONTROLES
     # ========================================================================
-    base_path = "/home/pierrot/Documents/RPVMM-Poliedro-Desafio2/models/dados_base.csv"
     
-    # Verificar se dados_base.csv existe
+    with st.sidebar:
+        st.header("⚙️ Configurações")
+        
+        # Seleção do ano-alvo
+        target_year = st.selectbox(
+            "🎯 Ano Alvo para Previsão",
+            options=[2025, 2026, 2027],
+            index=1,  # Default: 2026
+            help="Selecione o ano que deseja prever"
+        )
+        
+        # Upload de novos dados (opcional)
+        uploaded_file = st.file_uploader(
+            "📁 Upload Novos Dados (Opcional)",
+            type=['csv'],
+            help="Adicione dados atualizados (mesmo formato que TiragemDados.csv)"
+        )
+        
+        st.markdown("---")
+        
+        # Botão de retreino
+        if st.button("🔄 Retreinar Modelo", type="primary"):
+            st.cache_data.clear()
+            st.cache_resource.clear()
+            st.rerun()
+    
+    # ========================================================================
+    # CARREGAR E PROCESSAR DADOS
+    # ========================================================================
+    
+    # Caminho padrão dos dados
+    data_path = "/home/pierrot/Documents/RPVMM-Poliedro-Desafio2/data/TiragemDados.csv"
+    
+    # Verificar se arquivo existe
     import os
-    if not os.path.exists(base_path):
-        st.error("❌ Arquivo dados_base.csv não encontrado!")
-        st.info("👉 Clique em '🔄 Gerar Dados Base' para criar o arquivo")
+    if not os.path.exists(data_path) and uploaded_file is None:
+        st.error(f"❌ Arquivo não encontrado: {data_path}")
+        st.info("👉 Faça upload de um arquivo CSV na barra lateral")
         st.stop()
     
-    # Carregar dados base automaticamente
-    try:
-        df = load_data(base_path, new_file)
-    except Exception as e:
-        st.error(f"❌ Erro ao carregar dados: {e}")
-        st.stop()
+    # Carregar dados
+    if uploaded_file is not None:
+        data = load_data(uploaded_file)
+    else:
+        data = load_data(data_path)
     
+    # Preparar dados pivot
+    data_pivot = prepare_pivot_data(data, target_year)
+    
+    # Encoding e normalização
+    X, y, label_encoder, scaler, scaler_y, data_pivot_encoded = encode_and_normalize_data(
+        data_pivot, target_year
+    )
+    
+    print(X)
+
     # ========================================================================
-    # AUTO-TREINAR QUANDO NECESSÁRIO
+    # TREINAR MODELO (AUTO-CACHE)
     # ========================================================================
+    
     need_training = False
     
-    # Verificar se precisa treinar
-    if 'models_dict' not in st.session_state:
+    if 'model_dict' not in st.session_state:
         need_training = True
-        reason = "Modelo não treinado"
-    elif 'target_year' not in st.session_state or st.session_state['target_year'] != target_year:
+    elif st.session_state.get('target_year') != target_year:
         need_training = True
-        reason = f"Ano alterado para {target_year}"
-        # Limpar cache quando mudar de ano
         st.cache_resource.clear()
-    elif 'df' not in st.session_state or len(st.session_state['df']) != len(df):
-        need_training = True
-        reason = "Novos dados adicionados"
-        st.cache_resource.clear()
+        # Limpar previsões antigas quando mudar o ano
+        if 'df_previsoes' in st.session_state:
+            del st.session_state['df_previsoes']
+        if 'last_prediction' in st.session_state:
+            del st.session_state['last_prediction']
     
-    # Auto-treinar se necessário
     if need_training:
-        with st.spinner(f"🔄 Treinando modelos... ({reason})"):
-            try:
-                # Preparar features e target
-                X, y, feature_names_train, feature_names_pred, encoders, year_for_training, feature_cols_lag = prepare_features_and_target(df, target_year)
-                
-                # Salvar no session_state
-                st.session_state['df'] = df
-                st.session_state['X'] = X
-                st.session_state['y'] = y
-                st.session_state['feature_names'] = feature_names_train
-                st.session_state['encoders'] = encoders
-                st.session_state['target_year'] = target_year
-                st.session_state['year_for_training'] = year_for_training
-                st.session_state['feature_cols_lag'] = feature_cols_lag
-                
-                # Treinar modelos
-                models_dict = train_models(X, y, target_year, year_for_training)
-                models_dict['feature_names_train'] = feature_names_train
-                models_dict['feature_names_pred'] = feature_names_pred
-                models_dict['feature_cols_lag'] = feature_cols_lag
-                st.session_state['models_dict'] = models_dict
-                
-                st.success(f"✅ Modelos treinados para {target_year}!")
-                st.rerun()
-            except Exception as e:
-                st.error(f"❌ Erro no treino: {e}")
-                st.stop()
-    
-    # Recuperar do session_state
-    models_dict = st.session_state['models_dict']
-    encoders = st.session_state['encoders']
+        with st.spinner("⏳ Treinando modelo XGBoost com tunagem de hiperparâmetros... Isso pode levar alguns minutos."):
+            model_dict = train_xgboost_with_tuning(X, y, target_year)
+            st.session_state['model_dict'] = model_dict
+            st.session_state['target_year'] = target_year
+            st.session_state['X_columns'] = X.columns.tolist()
+            st.session_state['data_pivot'] = data_pivot
+            st.session_state['data_pivot_encoded'] = data_pivot_encoded
+            st.session_state['label_encoder'] = label_encoder
+            st.session_state['scaler'] = scaler
+            st.session_state['scaler_y'] = scaler_y
+        st.success("✅ Modelo treinado com sucesso!")
+    else:
+        model_dict = st.session_state['model_dict']
+        X_columns = st.session_state['X_columns']
+        data_pivot = st.session_state['data_pivot']
+        data_pivot_encoded = st.session_state['data_pivot_encoded']
+        label_encoder = st.session_state['label_encoder']
+        scaler = st.session_state['scaler']
+        scaler_y = st.session_state['scaler_y']
     
     st.markdown("---")
     
     # ========================================================================
-    # PAINEL PRINCIPAL - PREVISÃO
+    # INTERFACE DE PREVISÃO
     # ========================================================================
     
-    st.header("🎯 Fazer Previsão")
+    # Criar tabs para diferentes modos
+    tab1, tab2 = st.tabs(["📊 Previsões em Massa", "🔍 Análise Individual"])
     
-    # Criar três colunas para os filtros
-    col1, col2, col3 = st.columns(3)
+    # ========================================================================
+    # TAB 1: PREVISÕES PARA TODOS OS LIVROS
+    # ========================================================================
     
-    # FILTROS EM CASCATA
-    with col1:
-        colecao = st.selectbox(
-            "📚 Coleção:",
-            options=sorted(df['COLECAO'].unique()),
-            help="Selecione a coleção do livro"
-        )
-    
-    with col2:
-        livros_disponiveis = df[df['COLECAO'] == colecao]['NOME_TRATADO'].unique()
-        livro = st.selectbox(
-            "📖 Livro:",
-            options=sorted(livros_disponiveis),
-            help="Selecione o livro específico"
-        )
-    
-    with col3:
-        momentos_disponiveis = df[
-            (df['COLECAO'] == colecao) & 
-            (df['NOME_TRATADO'] == livro)
-        ]['MOMENTO'].unique()
-        momento = st.selectbox(
-            "📅 Momento:",
-            options=sorted(momentos_disponiveis),
-            help="Selecione o momento de entrega"
-        )
-    
-    st.markdown("---")
-    
-    # BOTÃO DE PREVISÃO
-    if st.button("🎯 Calcular Previsão", type="primary"):
-        inputs = {
-            'Coleção': colecao,
-            'Livro': livro,
-            'Momento': momento
-        }
+    with tab1:
+        st.header(f"📊 Previsões para Todos os Livros - {target_year}")
         
-        # Fazer previsão
-        pred_media, pred_seguranca, info = make_prediction(
-            df, models_dict, encoders, inputs, target_year
+        col1, col2 = st.columns([1, 4])
+        
+        with col1:
+            if st.button("🚀 Gerar Previsões", type="primary"):
+                with st.spinner(f"⏳ Gerando previsões para {len(st.session_state['data_pivot'])} livros..."):
+                    df_previsoes = predict_all_books(
+                        st.session_state['data_pivot'],
+                        st.session_state['label_encoder'],
+                        st.session_state['scaler'],
+                        st.session_state['scaler_y'],
+                        st.session_state['model_dict'],
+                        st.session_state['X_columns']
+                    )
+                    st.session_state['df_previsoes'] = df_previsoes
+                st.success(f"✅ {len(df_previsoes)} previsões geradas!")
+        
+        with col2:
+            st.markdown("")
+        
+        # Exibir resultados se já foram gerados
+        if 'df_previsoes' in st.session_state:
+            df_previsoes = st.session_state['df_previsoes']
+            
+            # Verificar se o DataFrame tem as colunas corretas para o target_year atual
+            expected_col = f'Previsão {target_year}'
+            if expected_col not in df_previsoes.columns:
+                st.warning(f"⚠️ As previsões foram geradas para um ano diferente. Clique em '🚀 Gerar Previsões' novamente.")
+                del st.session_state['df_previsoes']
+            else:
+                # Métricas gerais
+                st.markdown("---")
+                col1, col2, col3, col4, col5 = st.columns(5)
+                
+                with col1:
+                    st.metric(
+                        "📚 Total de Livros",
+                        f"{len(df_previsoes):,}",
+                        help="Total de livros com previsão"
+                    )
+                
+                with col2:
+                    previsao_total = df_previsoes[f'Previsão {target_year}'].sum()
+                    st.metric(
+                        f"📈 Previsão Total {target_year}",
+                        f"{previsao_total:,.0f}",
+                        help="Soma de todas as previsões"
+                    )
+                
+                with col3:
+                    if df_previsoes[f'Real {target_year}'].notna().any():
+                        real_total = df_previsoes[f'Real {target_year}'].sum()
+                        st.metric(
+                            f"📊 Real Total {target_year}",
+                            f"{real_total:,.0f}",
+                            help="Soma de todos os valores reais (se disponível)"
+                        )
+                    else:
+                        st.metric(
+                            f"📊 Real Total {target_year}",
+                            "N/A",
+                            help="Valores reais ainda não disponíveis"
+                        )
+                
+                with col4:
+                    media_variacao = df_previsoes['Variação %'].mean()
+                    st.metric(
+                        "📊 Variação Média",
+                        f"{media_variacao:+.1f}%",
+                        help="Variação média em relação ao ano anterior"
+                    )
+                
+                with col5:
+                    if df_previsoes['Erro %'].notna().any():
+                        erro_medio = df_previsoes['Erro %'].mean()
+                        st.metric(
+                            "📉 Erro Médio",
+                            f"{erro_medio:.1f}%",
+                            help="Erro percentual médio (quando valor real disponível)"
+                        )
+                    else:
+                        st.metric(
+                            "📉 Erro Médio",
+                            "N/A",
+                            help="Calculado quando valores reais estiverem disponíveis"
+                        )
+                
+                # Filtros e ordenação
+                st.markdown("---")
+                col1, col2, col3 = st.columns(3)
+                
+                with col1:
+                    filtro_texto = st.text_input("🔍 Buscar livro:", placeholder="Digite o nome do livro...")
+                
+                with col2:
+                    ordenar_por = st.selectbox(
+                        "📊 Ordenar por:",
+                        [f'Previsão {target_year}', 'Variação %', 'Livro', 'Q2', 'Q3']
+                    )
+                
+                with col3:
+                    ordem = st.selectbox("🔽 Ordem:", ["Decrescente", "Crescente"])
+                
+                # Aplicar filtros
+                df_filtrado = df_previsoes.copy()
+                if filtro_texto:
+                    df_filtrado = df_filtrado[df_filtrado['Livro'].str.contains(filtro_texto, case=False, na=False)]
+                
+                # Ordenar
+                df_filtrado = df_filtrado.sort_values(
+                    by=ordenar_por, 
+                    ascending=(ordem == "Crescente")
+                )
+                
+                # Tabela de previsões
+                st.markdown("---")
+                st.subheader(f"📋 Tabela de Previsões ({len(df_filtrado)} livros)")
+                
+                # Formatar DataFrame para exibição
+                df_display = df_filtrado.copy()
+                
+                # Formatar colunas numéricas
+                for col in df_display.columns:
+                    if col != 'Livro' and col != 'Variação %' and col != 'Erro %':
+                        df_display[col] = df_display[col].apply(lambda x: f"{x:,.0f}" if pd.notna(x) else "N/A")
+                    elif col in ['Variação %', 'Erro %']:
+                        df_display[col] = df_display[col].apply(lambda x: f"{x:+.2f}%" if pd.notna(x) else "N/A")
+                
+                st.dataframe(
+                    df_display,
+                    hide_index=True,
+                    width="stretch",
+                    height=400
+                )
+                
+                # Botão de download
+                st.markdown("---")
+                col1, col2, col3 = st.columns([1, 2, 1])
+                
+                with col2:
+                    csv = df_previsoes.to_csv(index=False, encoding='utf-8-sig')
+                    st.download_button(
+                        label="📥 Baixar Previsões (.csv)",
+                        data=csv,
+                        file_name=f"previsoes_tiragem_{target_year}.csv",
+                        mime="text/csv",
+                        type="primary"
+                    )
+    
+    # ========================================================================
+    # TAB 2: ANÁLISE INDIVIDUAL (código existente)
+    # ========================================================================
+    
+    with tab2:
+        st.header(f"🔍 Análise Detalhada por Livro - {target_year}")
+        st.markdown("### 🔬 Análise Detalhada Completa")
+        st.info("💡 Para ver o histórico completo, gráfico de evolução e análise de cenários, selecione um livro e clique em Prever.")
+        
+        # Busca de livro
+        busca_livro = st.text_input(
+            "🔍 Buscar livro:",
+            placeholder="Digite o nome do livro para filtrar...",
+            help="Digite parte do nome do livro para filtrar a lista",
+            key="busca_analise_individual"
         )
         
-        if pred_media is not None:
-            # EXIBIR RESULTADOS
-            st.success(f"✅ Previsão calculada para **{target_year}**")
+        # Filtrar livros com base na busca
+        todos_livros = sorted(data_pivot['livro'].unique())
+        if busca_livro:
+            livros_filtrados = [livro for livro in todos_livros 
+                               if busca_livro.lower() in livro.lower()]
+        else:
+            livros_filtrados = todos_livros
+        
+        # Seleção de livro
+        col1, col2 = st.columns([3, 1])
+    
+        with col1:
+            if len(livros_filtrados) > 0:
+                livro_selecionado = st.selectbox(
+                    "📖 Selecione o Livro:",
+                    options=livros_filtrados,
+                    help="Escolha o livro para ver a previsão"
+                )
+            else:
+                st.warning("⚠️ Nenhum livro encontrado com esse filtro")
+                livro_selecionado = None
+    
+        with col2:
+            st.markdown("<br>", unsafe_allow_html=True)
+            if livro_selecionado and st.button("🔮 Prever", type="primary", key="btn_prever_individual"):
+                # Fazer previsão
+                pred, info = predict_for_book(
+                    livro_selecionado,
+                    data_pivot,
+                    data_pivot_encoded,
+                    label_encoder,
+                    scaler,
+                    scaler_y,
+                    model_dict,
+                    X_columns
+                )
+                
+                if pred is not None:
+                    st.session_state['last_prediction'] = (pred, info)
+        
+        # Exibir resultado da previsão
+        if 'last_prediction' in st.session_state:
+            pred, info = st.session_state['last_prediction']
+            
+            st.success(f"✅ Previsão calculada para **{info['livro']}**")
             
             # Métricas principais
-            col1, col2, col3 = st.columns(3)
+            col1, col2, col3, col4 = st.columns(4)
             
             with col1:
                 st.metric(
-                    label=f"📊 Previsão Mais Provável ({target_year})",
-                    value=f"{pred_media:,.0f}",
-                    help="Modelo de Média: Previsão mais acurada"
+                    label=f"🎯 Previsão {target_year}",
+                    value=f"{pred:,.0f}",
+                    help="Previsão do modelo XGBoost"
                 )
             
             with col2:
-                st.metric(
-                    label=f"🛡️ Previsão de Segurança ({target_year})",
-                    value=f"{pred_seguranca:,.0f}",
-                    delta=f"+{info['buffer']:.0f} ({info['buffer_pct']:.1f}%)",
-                    help="Percentil 75: Buffer para evitar falta de material"
-                )
+                if info['tem_valor_real']:
+                    st.metric(
+                        label="📊 Valor Real",
+                        value=f"{info['valor_real']:,.0f}",
+                        help="Valor real registrado nos dados"
+                    )
+                else:
+                    st.metric(
+                        label="📊 Valor Real",
+                        value="N/A",
+                        help=f"Valor real para {target_year} ainda não disponível"
+                    )
             
             with col3:
+                if info['tem_valor_real'] and info['erro_absoluto'] is not None:
+                    st.metric(
+                        label="📉 Erro Absoluto",
+                        value=f"{info['erro_absoluto']:,.0f}",
+                        delta=f"{info['erro_percentual']:.1f}%",
+                        delta_color="inverse",
+                        help="Diferença entre previsão e real"
+                    )
+                else:
+                    st.metric(
+                        label="📉 Erro",
+                        value="N/A",
+                        help="Erro só pode ser calculado quando valor real está disponível"
+                    )
+            
+            with col4:
                 st.metric(
-                    label="📦 Contrato por Momento",
-                    value=f"{info['contrato']:,.0f}",
-                    help="Quantidade contratada para este momento"
+                    label="📈 Mediana)",
+                    value=f"{info['Q2']:,.0f}",
+                    help="Mediana histórica"
                 )
             
-            # HISTÓRICO E ANÁLISE
+            # Detalhes adicionais
             st.markdown("---")
-            st.subheader("📈 Análise Detalhada")
             
-            col1, col2 = st.columns(2)
+            col1, col2 = st.columns([2, 1])
             
             with col1:
-                st.markdown("**📊 Histórico de Tiragem**")
-                hist_df = pd.DataFrame({
-                    'Ano': list(info['historico'].keys()),
-                    'Tiragem': list(info['historico'].values())
-                })
-                st.dataframe(hist_df, hide_index=True, width='stretch')
+                st.subheader("📊 Histórico de Tiragem")
                 
-                # Calcular tendência
+                # Preparar dados para o gráfico
+                anos = list(info['historico'].keys())
                 valores = list(info['historico'].values())
-                if len(valores) >= 2 and valores[-2] > 0:
-                    crescimento = ((valores[-1] - valores[-2]) / valores[-2]) * 100
-                    st.info(f"📈 Crescimento recente: **{crescimento:+.1f}%**")
+                
+                # Criar gráfico de barras
+                fig = go.Figure()
+                
+                # Separar anos anteriores e target_year
+                anos_anteriores = [ano for ano in anos if int(ano) < target_year]
+                valores_anteriores = [info['historico'][ano] for ano in anos_anteriores]
+                
+                # Barras dos anos anteriores (azul)
+                fig.add_trace(go.Bar(
+                    x=anos_anteriores,
+                    y=valores_anteriores,
+                    name='Histórico',
+                    marker_color='#1f77b4',
+                    text=valores_anteriores,
+                    texttemplate='%{text:,.0f}',
+                    textposition='outside',
+                    hovertemplate='Ano: %{x}<br>Tiragem: %{y:,.0f}<extra></extra>'
+                ))
+                
+                # Se target_year tem valor real, adicionar barra verde
+                if info['tem_valor_real']:
+                    fig.add_trace(go.Bar(
+                        x=[str(target_year)],
+                        y=[info['valor_real']],
+                        name='Real (Target)',
+                        marker_color='#2ca02c',
+                        text=[info['valor_real']],
+                        texttemplate='%{text:,.0f}',
+                        textposition='outside',
+                        hovertemplate='Ano: %{x}<br>Tiragem Real: %{y:,.0f}<extra></extra>'
+                    ))
+                
+                # Adicionar linha da previsão
+                fig.add_trace(go.Scatter(
+                    x=[str(target_year)],
+                    y=[pred],
+                    mode='markers',
+                    name=f'Previsão {target_year}',
+                    marker=dict(color='#ff7f0e', size=15, symbol='diamond'),
+                    text=[f'{pred:,.0f}'],
+                    textposition='top center',
+                    hovertemplate='Previsão: %{y:,.0f}<extra></extra>'
+                ))
+                
+                fig.update_layout(
+                    title=f'Evolução da Tiragem - Previsão para {target_year}',
+                    xaxis_title='Ano',
+                    yaxis_title='Tiragem',
+                    hovermode='x unified',
+                    showlegend=True,
+                    height=400,
+                    bargap=0.2
+                )
+                
+                st.plotly_chart(fig, width="stretch")
+                
+                # Legenda
+                st.caption(f"🔵 Anos históricos | 🟢 Valor real (se disponível) | 🟠 Previsão do modelo")
             
             with col2:
-                st.markdown("**🎯 Recomendações**")
+                st.subheader("📈 Análise de Cenários")
                 
-                # Comparar com contrato
-                if info['contrato'] > 0:
-                    aderencia_media = (pred_media / info['contrato']) * 100
-                    aderencia_seg = (pred_seguranca / info['contrato']) * 100
+                # Pegar valor do ano anterior ao target_year
+                ano_anterior = target_year - 1
+                ano_anterior_str = str(ano_anterior)
+                
+                if ano_anterior_str in info['historico']:
+                    valor_ano_anterior = info['historico'][ano_anterior_str]
                     
-                    st.write(f"**Aderência ao Contrato:**")
-                    st.write(f"- Previsão Média: {aderencia_media:.1f}%")
-                    st.write(f"- Previsão Segurança: {aderencia_seg:.1f}%")
+                    # Calcular cenários
+                    cenario_otimista = valor_ano_anterior * 1.05  # +5%
+                    cenario_pessimista = valor_ano_anterior * 0.95  # -5%
                     
-                    if aderencia_seg > 110:
-                        st.warning("⚠️ Previsão de segurança excede contrato em >10%")
-                    elif aderencia_media < 90:
-                        st.info("💡 Previsão abaixo do contrato - considerar renegociação")
+                    st.markdown(f"**Base:** {ano_anterior}")
+                    st.metric(
+                        label=f"Tiragem {ano_anterior}",
+                        value=f"{valor_ano_anterior:,.0f}",
+                        help=f"Tiragem base de {ano_anterior}",
+                        label_visibility="collapsed"
+                    )
+                    
+                    st.markdown("---")
+                    
+                    st.markdown("**🟢 Cenário Otimista (+5%)**")
+                    st.metric(
+                        label="Otimista",
+                        value=f"{cenario_otimista:,.0f}",
+                        delta=f"+{(cenario_otimista - valor_ano_anterior):,.0f}",
+                        delta_color="normal",
+                        label_visibility="collapsed"
+                    )
+                    
+                    st.markdown("**🔴 Cenário Pessimista (-5%)**")
+                    st.metric(
+                        label="Pessimista",
+                        value=f"{cenario_pessimista:,.0f}",
+                        delta=f"{(cenario_pessimista - valor_ano_anterior):,.0f}",
+                        delta_color="inverse",
+                        label_visibility="collapsed"
+                    )
+                    
+                    st.markdown("---")
+                    
+                    # Comparar previsão com cenários
+                    st.markdown("**🎯 Previsão do Modelo**")
+                    st.metric(
+                        label="Previsão",
+                        value=f"{pred:,.0f}",
+                        delta=f"{((pred / valor_ano_anterior - 1) * 100):+.1f}%",
+                        delta_color="normal" if pred >= valor_ano_anterior else "inverse",
+                        label_visibility="collapsed"
+                    )
+                    
+                    # Classificação da previsão
+                    if pred >= cenario_otimista:
+                        classificacao = "🚀 Muito Otimista"
+                        cor = "green"
+                    elif pred >= valor_ano_anterior:
+                        classificacao = "📈 Otimista"
+                        cor = "lightgreen"
+                    elif pred >= cenario_pessimista:
+                        classificacao = "📉 Pessimista"
+                        cor = "orange"
+                    else:
+                        classificacao = "⚠️ Muito Pessimista"
+                        cor = "red"
+                    
+                    st.markdown(f"**Classificação:** :{cor}[{classificacao}]")
                 else:
-                    st.warning("⚠️ Sem contrato mapeado para este item")
-                
-                st.write(f"\n**Buffer de Segurança:** +{info['buffer']:.0f} unidades")
-                st.write(f"**Percentual de Buffer:** {info['buffer_pct']:.1f}%")
-                
-                if info['buffer_pct'] > 20:
-                    st.info("💡 Buffer alto - adequado para itens críticos")
-                elif info['buffer_pct'] < 10:
-                    st.warning("⚠️ Buffer baixo - considere usar previsão de segurança")
+                    st.warning(f"Dados de {ano_anterior} não disponíveis para análise de cenários")
+            
+            # Quartis e métricas abaixo do gráfico
+            st.markdown("---")
+            st.subheader("📈 Quartis e Métricas")
+            
+            col1, col2, col3, col4, col5 = st.columns(5)
+            with col1:
+                st.metric("Q1 (25%)", f"{info['Q1']:,.0f}")
+            with col2:
+                st.metric("Q2 (50%)", f"{info['Q2']:,.0f}")
+            with col3:
+                st.metric("Q3 (75%)", f"{info['Q3']:,.0f}")
+            with col4:
+                st.metric(f"OT (Faturamento {target_year-1} * 1.1)", f"{info['ot']:,.0f}")
+            with col5:
+                st.metric(f"PS (Faturamento {target_year-1} * 0.95)", f"{info['ps']:,.0f}")
+            
+            # Informação sobre anos usados nos quartis
+            anos_usados = [ano for ano in info['historico'].keys() if int(ano) < target_year]
+            st.caption(f"ℹ️ Quartis calculados com base nos anos: {', '.join(anos_usados)}")
     
     # ========================================================================
-    # RODAPÉ COM INFORMAÇÕES
+    # INFORMAÇÕES DO MODELO
     # ========================================================================
+    
     st.markdown("---")
-    with st.expander("ℹ️ Sobre os Modelos"):
-        st.markdown(f"""
-        ### Modelos Treinados
+    
+    with st.expander("ℹ️ Informações do Modelo"):
+        col1, col2 = st.columns(2)
         
-        **1. Modelo de Média (RandomForest/LGBM)**
-        - Objetivo: Minimizar erro absoluto (MAE)
-        - Uso: Previsão mais acurada para análises e planejamento geral
-        - MAE: {models_dict['metrics']['mae_media']:.2f}
-        - R²: {models_dict['metrics']['r2_media']:.3f}
+        with col1:
+            st.markdown("### 🎯 Parâmetros Otimizados")
+            params = model_dict['parameters']
+            st.code(f"""
+                max_depth: {params['max_depth']}
+                min_child_weight: {params['min_child_weight']}
+                gamma: {params['gamma']}
+                subsample: {params['subsample']}
+                colsample_bytree: {params['colsample_bytree']}
+                reg_alpha: {params['reg_alpha']}
+                reg_lambda: {params['reg_lambda']}
+                n_trees: {model_dict['num_trees']}
+                learning_rate: {params['learning_rate']}
+            """)
         
-        **2. Modelo de Segurança (Regressão Quantílica Q75)**
-        - Objetivo: Prever percentil 75 (buffer de segurança)
-        - Uso: Evitar ruptura de estoque - previsão conservadora
-        - MAE: {models_dict['metrics']['mae_seguranca']:.2f}
-        - Buffer médio: {models_dict['metrics']['erro_medio_seguranca']:+.2f}
-        
-        ### Features Utilizadas
-        - **Estáticas**: Coleção, Livro, Momento, N° Registros, Meses/Momento, Contrato/Momento
-        - **Históricas (Lag)**: TODOS os anos anteriores ao ano-alvo disponíveis no dataset
-        - **Total Features**: {len(models_dict.get('feature_names_train', models_dict.get('features', [])))} features
-        - **Anos usados**: {', '.join(models_dict.get('feature_cols_lag', []))}
-        
-        ### Estratégia de Previsão
-        **Como funciona:**
-        1. O modelo usa TODOS os anos anteriores ao target_year como features
-        2. Treina com o último ano que tem dados reais
-        3. Prevê o target_year usando as mesmas features
-        
-        **Exemplo para prever 2026:**
-        - Features: [2022, 2023, 2024, 2025] (todos os anos < 2026)
-        - Treino: [2022,2023,2024,2025] → 2025 (aprende o padrão)
-        - Previsão: [2022,2023,2024,2025] → 2026 (aplica o padrão)
-        
-        **Vantagem:** Captura TODA a tendência histórica disponível, não apenas últimos 3 anos.
-        
-        ### Dados de Treino
-        {len(st.session_state['X'])} registros
-        """)
+        with col2:
+            st.markdown("### 📊 Métricas de Performance")
+            metrics = model_dict['metrics']
+            st.code(f"""
+                TREINO:
+                RMSE: {metrics['train']['rmse']:.4f}
+                MAE: {metrics['train']['mae']:.4f}
+                R²: {metrics['train']['r2']:.4f}
+
+                VALIDAÇÃO:
+                RMSE: {metrics['val']['rmse']:.4f}
+                MAE: {metrics['val']['mae']:.4f}
+                R²: {metrics['val']['r2']:.4f}
+
+                TESTE:
+                RMSE: {metrics['test']['rmse']:.4f}
+                MAE: {metrics['test']['mae']:.4f}
+                R²: {metrics['test']['r2']:.4f}
+            """)
 
 
 if __name__ == "__main__":
