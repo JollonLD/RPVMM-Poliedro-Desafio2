@@ -640,7 +640,8 @@ def main():
     # ========================================================================
     
     # Caminho padrão dos dados
-    data_path = "/home/pierrot/Documents/RPVMM-Poliedro-Desafio2/data/TiragemDados.csv"
+    data_path = r"C:\Users\amand\Downloads\Poliedro\RPVMM-Poliedro-Desafio2\data\TiragemDados.csv"
+
     
     # Verificar se arquivo existe
     import os
