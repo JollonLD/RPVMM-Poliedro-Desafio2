@@ -640,8 +640,8 @@ def main():
     # ========================================================================
     
     # Caminho padrão dos dados
-    data_path = r"C:\Users\amand\Downloads\Poliedro\RPVMM-Poliedro-Desafio2\data\TiragemDados.csv"
-
+    CURRENT_DIR = os.getcwd()
+    data_path = os.path.join(CURRENT_DIR, "data", "TiragemDados.csv")
     
     # Verificar se arquivo existe
     import os
