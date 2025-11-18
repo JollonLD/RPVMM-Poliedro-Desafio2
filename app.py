@@ -17,8 +17,8 @@ from sklearn.model_selection import train_test_split, GridSearchCV
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 import plotly.graph_objects as go
 import warnings
+import os
 warnings.filterwarnings('ignore')
-
 
 # ============================================================================
 # FUNÇÕES DE BACKEND - BASEADAS EM nova_base.ipynb
@@ -644,7 +644,6 @@ def main():
     data_path = os.path.join(CURRENT_DIR, "data", "TiragemDados.csv")
     
     # Verificar se arquivo existe
-    import os
     if not os.path.exists(data_path) and uploaded_file is None:
         st.error(f"❌ Arquivo não encontrado: {data_path}")
         st.info("👉 Faça upload de um arquivo CSV na barra lateral")
