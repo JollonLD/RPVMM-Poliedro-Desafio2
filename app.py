@@ -40,6 +40,10 @@ def prepare_pivot_data(data, target_year):
     """
     Prepara dados no formato pivot seguindo nova_base.ipynb
     
+    Args:
+        data: DataFrame original
+        target_year: Ano alvo
+    
     Returns:
         data_pivot: DataFrame pivotado pronto para treino
     """
@@ -94,17 +98,95 @@ def prepare_pivot_data(data, target_year):
     data_pivot['ot'] = (data_pivot[f'fat_{target_year-1}'] * 1.1).round()
     data_pivot['ps'] = (data_pivot[f'fat_{target_year-1}'] * 0.95).round()
     
-    st.info(f"""
-    📊 **Dados pivotados:**
-    - Total de livros: {len(data_pivot)}
-    - Anos históricos usados: {', '.join([col.replace('fat_', '') for col in colunas_fat_anteriores])}
-    - Ano alvo: {target_year}
-    - Anos disponíveis nos dados: {', '.join([col.replace('fat_', '') for col in sorted(colunas_fat)])}
-    """)
+    # IMPORTANTE: Para treino, filtrar apenas livros onde target_year > 0
+    # Isso evita treinar com zeros (dados ausentes)
+    total_antes = len(data_pivot)
+    livros_com_target = (data_pivot[target_col] > 0).sum()
     
-    print(data_pivot.head(20))
+    if livros_com_target == 0:
+        # Se NENHUM livro tem valor no target_year (caso de 2027 sem dados reais)
+        # Não filtramos, pois precisamos fazer previsão para todos
+        st.info(f"📊 Modo previsão para {target_year}: {total_antes} livros")
+    else:
+        # Alguns livros têm valores
+        st.info(f"📊 Dados preparados: {total_antes} livros")
 
     return data_pivot
+
+
+def shift_data_for_prediction(data_pivot, target_year, model_target_year):
+    """
+    Desloca dados no tempo para previsão futura usando modelo já treinado
+    
+    ESTRATÉGIA CORRIGIDA:
+    - NÃO cria novas colunas (fat_2027)
+    - SUBSTITUI valores nas colunas existentes (fat_2022 → fat_2026)
+    - Mantém estrutura compatível com o scaler
+    
+    Exemplo: Prever 2027 usando modelo treinado para 2026
+    - fat_2022 recebe dados de fat_2023
+    - fat_2023 recebe dados de fat_2024
+    - fat_2024 recebe dados de fat_2025
+    - fat_2025 recebe dados de fat_2026
+    
+    Args:
+        data_pivot: DataFrame com dados originais
+        target_year: Ano que queremos prever (ex: 2027)
+        model_target_year: Ano para o qual o modelo foi treinado (ex: 2026)
+    
+    Returns:
+        data_shifted: DataFrame com dados deslocados temporalmente
+    """
+    data_shifted = data_pivot.copy()
+    
+    # Identificar colunas de faturamento disponíveis
+    colunas_fat = [col for col in data_shifted.columns if col.startswith('fat_')]
+    anos_disponiveis = sorted([int(col.replace('fat_', '')) for col in colunas_fat])
+    
+    # Calcular deslocamento: quantos anos precisamos "avançar"
+    shift = target_year - model_target_year
+    
+    if shift > 0:
+        pass  # Shift silencioso
+        
+        # Criar mapeamento: qual ano vai para qual coluna
+        # Exemplo para shift=1: fat_2026 → fat_2025, fat_2025 → fat_2024, etc.
+        mapeamento = {}
+        
+        # O modelo foi treinado com fat_2022 a fat_2025 (para prever 2026)
+        # Precisamos mapear os anos disponíveis para essas colunas
+        anos_modelo = list(range(anos_disponiveis[0], model_target_year))
+        
+        for i, ano_col in enumerate(anos_modelo):
+            # ano_col é o ano da coluna no modelo (ex: 2022, 2023, 2024, 2025)
+            # ano_dado é o ano dos dados que vamos usar (ex: 2023, 2024, 2025, 2026)
+            ano_dado = ano_col + shift
+            
+            col_modelo = f'fat_{ano_col}'
+            col_dado = f'fat_{ano_dado}'
+            
+            if col_dado in data_shifted.columns:
+                mapeamento[col_modelo] = col_dado
+        
+        # Aplicar mapeamento
+        for col_modelo, col_dado in mapeamento.items():
+            data_shifted[col_modelo] = data_shifted[col_dado]
+        
+        # Recalcular quartis com as colunas do modelo
+        colunas_modelo = [f'fat_{ano}' for ano in anos_modelo]
+        
+        if len(colunas_modelo) >= 3:
+            data_shifted['Q1'] = data_shifted[colunas_modelo].apply(lambda row: row.quantile(0.25), axis=1)
+            data_shifted['Q2'] = data_shifted[colunas_modelo].apply(lambda row: row.quantile(0.50), axis=1)
+            data_shifted['Q3'] = data_shifted[colunas_modelo].apply(lambda row: row.quantile(0.75), axis=1)
+            
+            # Recalcular OT e PS baseados na última coluna disponível
+            ultima_col = colunas_modelo[-1]  # fat_2025 no modelo (dados de 2026)
+            
+            data_shifted['ot'] = (data_shifted[ultima_col] * 1.1).round()
+            data_shifted['ps'] = (data_shifted[ultima_col] * 0.95).round()
+    
+    return data_shifted
 
 
 def encode_and_normalize_data(data_pivot, target_year):
@@ -115,27 +197,58 @@ def encode_and_normalize_data(data_pivot, target_year):
         X, y, label_encoder, scaler, scaler_y, data_pivot_encoded
     """
     data_pivot_encoded = data_pivot.copy()
+    data_pivot_original = data_pivot.copy()  # GUARDAR DADOS ORIGINAIS
     target_col = f'fat_{target_year}'
+    
+    # FILTRO CRÍTICO: Remover livros com target_year = 0 ANTES do treino
+    # Isso garante que o modelo só aprenda com dados reais
+    livros_validos = data_pivot_encoded[target_col] > 0
+    total_livros = len(data_pivot_encoded)
+    livros_com_target = livros_validos.sum()
+    
+    if livros_com_target == 0:
+        # Caso especial: NENHUM livro tem valor (ex: 2027 puro)
+        # Usar ano anterior como target para treino
+        ano_anterior = target_year - 1
+        col_ano_anterior = f'fat_{ano_anterior}'
+        
+        if col_ano_anterior in data_pivot.columns:
+            # Para treino, usar dados do ano anterior como se fosse o target
+            data_pivot_for_training_original = data_pivot_original.copy()
+            data_pivot_for_training_original[target_col] = data_pivot_for_training_original[col_ano_anterior]
+            
+            # Filtrar apenas livros com valores no ano anterior
+            livros_validos_treino = data_pivot_for_training_original[target_col] > 0
+            data_pivot_for_training_original = data_pivot_for_training_original[livros_validos_treino].copy()
+            
+        else:
+            st.error(f"❌ Impossível treinar: dados insuficientes")
+            st.stop()
+    else:
+        # Caso normal: filtrar apenas livros com valores no target_year
+        data_pivot_for_training_original = data_pivot_original[livros_validos].copy()
     
     # 1. Label Encoding para 'livro'
     label_encoder = LabelEncoder()
     data_pivot_encoded['livro_encoded'] = label_encoder.fit_transform(data_pivot_encoded['livro'])
+    data_pivot_for_training = data_pivot_for_training_original.copy()
+    data_pivot_for_training['livro_encoded'] = label_encoder.transform(data_pivot_for_training['livro'])
     
     # 2. Identificar colunas numéricas (todas exceto 'livro' e 'livro_encoded')
-    colunas_numericas = [col for col in data_pivot_encoded.columns 
+    colunas_numericas = [col for col in data_pivot_for_training.columns 
                          if col not in ['livro', 'livro_encoded']]
     
-    # 3. Normalização com StandardScaler
-    scaler = StandardScaler()
-    data_pivot_encoded[colunas_numericas] = scaler.fit_transform(data_pivot_encoded[colunas_numericas])
-    
-    # 4. Scaler específico para y (desnormalizar previsões)
+    # 3. IMPORTANTE: Criar scaler_y COM DADOS ORIGINAIS (não normalizados)
     scaler_y = StandardScaler()
-    scaler_y.fit(data_pivot[[target_col]])
+    scaler_y.fit(data_pivot_for_training_original[[target_col]])
     
-    # 5. Preparar X e y
-    X = data_pivot_encoded.drop(columns=['livro', target_col])
-    y = data_pivot_encoded[target_col]
+    # 4. Normalização com StandardScaler (fit APENAS nos dados de treino)
+    scaler = StandardScaler()
+    data_pivot_for_training[colunas_numericas] = scaler.fit_transform(data_pivot_for_training[colunas_numericas])
+    
+    # 5. Preparar X e y (APENAS dados de treino)
+    X = data_pivot_for_training.drop(columns=['livro', target_col])
+    y = data_pivot_for_training[target_col]
     
     return X, y, label_encoder, scaler, scaler_y, data_pivot_encoded
 
@@ -165,13 +278,6 @@ def train_xgboost_with_tuning(_X, _y, target_year):
     x_val, x_test, y_val, y_test = train_test_split(
         x_temp, y_temp, test_size=0.5, random_state=42
     )
-    
-    st.info(f"""
-    📊 **Divisão dos dados:**
-    - Treino: {x_train.shape[0]} amostras
-    - Validação: {x_val.shape[0]} amostras
-    - Teste: {x_test.shape[0]} amostras
-    """)
     
     # 2. Parâmetros iniciais (ajustados para reduzir overfitting)
     objective = "reg:squarederror"
@@ -403,7 +509,7 @@ def train_xgboost_with_tuning(_X, _y, target_year):
     }
 
 
-def predict_all_books(data_pivot, label_encoder, scaler, scaler_y, model_dict, X_columns):
+def predict_all_books(data_pivot, label_encoder, scaler, scaler_y, model_dict, X_columns, target_year, model_target_year):
     """
     Faz previsões para TODOS os livros de uma vez
     
@@ -414,45 +520,61 @@ def predict_all_books(data_pivot, label_encoder, scaler, scaler_y, model_dict, X
         scaler_y: StandardScaler do target
         model_dict: Dicionário com modelo treinado
         X_columns: Lista de colunas usadas no treino
+        target_year: Ano que queremos prever
+        model_target_year: Ano para o qual o modelo foi treinado
     
     Returns:
         DataFrame com todas as previsões
     """
-    target_year = model_dict['target_year']
+    # Se target_year != model_target_year, aplicar deslocamento temporal
+    if target_year != model_target_year:
+        data_pivot_to_use = shift_data_for_prediction(data_pivot, target_year, model_target_year)
+    else:
+        data_pivot_to_use = data_pivot
+    
     target_col = f'fat_{target_year}'
     
     resultados = []
     
-    for idx in range(len(data_pivot)):
-        livro_nome = data_pivot.iloc[idx]['livro']
-        livro_original = data_pivot.iloc[[idx]].copy()
+    for idx in range(len(data_pivot_to_use)):
+        livro_nome = data_pivot_to_use.iloc[idx]['livro']
+        livro_original = data_pivot_to_use.iloc[[idx]].copy()
         
         # Encoding e normalização
         livro_temp = livro_original.copy()
         livro_temp['livro_encoded'] = label_encoder.transform(livro_temp['livro'])
         
-        colunas_para_normalizar = [col for col in livro_temp.columns 
-                                   if col not in ['livro', 'livro_encoded']]
-        livro_temp[colunas_para_normalizar] = scaler.transform(
-            livro_temp[colunas_para_normalizar]
-        )
+        # Identificar colunas numéricas que precisam ser normalizadas
+        # (excluir livro_encoded que não foi normalizado no treino)
+        colunas_numericas_para_normalizar = [col for col in X_columns if col != 'livro_encoded']
         
-        # Fazer previsão
+        # Verificar se todas as colunas necessárias existem
+        colunas_faltando = [col for col in colunas_numericas_para_normalizar if col not in livro_temp.columns]
+        
+        if colunas_faltando:
+            st.error(f"❌ Colunas faltando: {colunas_faltando}")
+            continue
+        
+        # Normalizar apenas as colunas numéricas necessárias
+        # Usar as colunas do scaler que estão em X_columns
+        colunas_do_scaler = scaler.feature_names_in_.tolist()
+        colunas_para_normalizar = [col for col in colunas_numericas_para_normalizar 
+                                   if col in colunas_do_scaler]
+        
+        # Preparar dados para scaler na ordem correta
+        dados_para_scaler = livro_temp[colunas_do_scaler]
+        dados_normalizados = scaler.transform(dados_para_scaler)
+        
+        # Atualizar apenas as colunas normalizadas
+        for i, col in enumerate(colunas_do_scaler):
+            if col in colunas_para_normalizar:
+                livro_temp[col] = dados_normalizados[0][i]
+        
+        # Fazer previsão usando X_columns
         X_livro = livro_temp[X_columns].values
         dmatrix = xgb.DMatrix(data=X_livro)
         pred_normalizada = model_dict['model'].predict(dmatrix)[0]
         pred_real = scaler_y.inverse_transform([[pred_normalizada]])[0][0]
-        
-        # Debug apenas para o primeiro livro
-        if idx == 0:
-            print(f"\n=== DEBUG PRIMEIRA PREVISÃO ===")
-            print(f"Livro: {livro_nome}")
-            print(f"pred_normalizada: {pred_normalizada}")
-            print(f"pred_real: {pred_real}")
-            print(f"X_livro shape: {X_livro.shape}")
-            print(f"X_columns: {X_columns}")
-            print(f"scaler_y mean: {scaler_y.mean_}")
-            print(f"scaler_y scale: {scaler_y.scale_}")
         
         # Valor real
         valor_real = livro_original[target_col].values[0] if target_col in livro_original.columns else 0
@@ -491,17 +613,12 @@ def predict_all_books(data_pivot, label_encoder, scaler, scaler_y, model_dict, X
             'Q2': round(livro_original['Q2'].values[0], 0),
             'Q3': round(livro_original['Q3'].values[0], 0)
         })
-        
-        # Debug para os primeiros 3 livros
-        if idx < 3:
-            print(f"Livro {idx}: {livro_nome[:30]} -> Previsão: {pred_real:.2f}")
     
-    print(f"\n=== FIM DEBUG - Total de {len(resultados)} previsões geradas ===\n")
     return pd.DataFrame(resultados)
 
 
 def predict_for_book(livro_nome, data_pivot, data_pivot_encoded, label_encoder, 
-                     scaler, scaler_y, model_dict, X_columns):
+                     scaler, scaler_y, model_dict, X_columns, target_year, model_target_year):
     """
     Faz previsão para um livro específico
     
@@ -514,6 +631,8 @@ def predict_for_book(livro_nome, data_pivot, data_pivot_encoded, label_encoder,
         scaler_y: StandardScaler do target
         model_dict: Dicionário com modelo treinado
         X_columns: Lista de colunas usadas no treino
+        target_year: Ano que queremos prever
+        model_target_year: Ano para o qual o modelo foi treinado
     
     Returns:
         pred_real, info_dict
@@ -523,50 +642,68 @@ def predict_for_book(livro_nome, data_pivot, data_pivot_encoded, label_encoder,
         st.error(f"❌ Livro '{livro_nome}' não encontrado!")
         return None, None
     
-    # 2. Encontrar índice do livro
-    idx_livro = data_pivot[data_pivot['livro'] == livro_nome].index[0]
+    # 2. GUARDAR dados originais para histórico (ANTES de qualquer shift)
+    idx_livro_original = data_pivot[data_pivot['livro'] == livro_nome].index[0]
+    livro_historico_original = data_pivot.iloc[[idx_livro_original]].copy()
     
-    # 3. Buscar dados originais (não normalizados)
-    livro_original = data_pivot.iloc[[idx_livro]].copy()
+    # 3. Aplicar shift se necessário (para previsão)
+    if target_year != model_target_year:
+        data_pivot_to_use = shift_data_for_prediction(data_pivot, target_year, model_target_year)
+    else:
+        data_pivot_to_use = data_pivot
     
-    # 4. Criar versão para encoding/normalização
+    # 4. Encontrar índice do livro nos dados shiftados
+    idx_livro = data_pivot_to_use[data_pivot_to_use['livro'] == livro_nome].index[0]
+    
+    # 5. Buscar dados para previsão (podem estar shiftados)
+    livro_original = data_pivot_to_use.iloc[[idx_livro]].copy()
+    
+    # 5. Criar versão para encoding/normalização
     livro_temp = livro_original.copy()
     
-    # 5. Encoding do livro
+    # 6. Encoding do livro
     livro_temp['livro_encoded'] = label_encoder.transform(livro_temp['livro'])
     
-    # 6. Normalizar colunas numéricas
-    colunas_para_normalizar = [col for col in livro_temp.columns 
-                               if col not in ['livro', 'livro_encoded']]
+    # 7. Normalizar usando mesma lógica do predict_all_books
+    colunas_numericas_para_normalizar = [col for col in X_columns if col != 'livro_encoded']
+    colunas_do_scaler = scaler.feature_names_in_.tolist()
     
-    livro_temp[colunas_para_normalizar] = scaler.transform(
-        livro_temp[colunas_para_normalizar]
-    )
+    dados_para_scaler = livro_temp[colunas_do_scaler]
+    dados_normalizados = scaler.transform(dados_para_scaler)
     
-    # 7. Selecionar features corretas (mesmas do X de treino)
+    for i, col in enumerate(colunas_do_scaler):
+        if col in colunas_numericas_para_normalizar:
+            livro_temp[col] = dados_normalizados[0][i]
+    
+    # 8. Selecionar features corretas (mesmas do X de treino)
     X_livro = livro_temp[X_columns].values
     
-    # 8. Fazer previsão (normalizada)
+    # 9. Fazer previsão (normalizada)
     dmatrix = xgb.DMatrix(data=X_livro)
     pred_normalizada = model_dict['model'].predict(dmatrix)[0]
     
-    # 9. Desnormalizar previsão
+    # 10. Desnormalizar previsão
     pred_real = scaler_y.inverse_transform([[pred_normalizada]])[0][0]
     
-    # 10. Informações do livro
-    target_year = model_dict['target_year']
+    # 11. Informações do livro
     target_col = f'fat_{target_year}'
     
-    # Verificar se valor real existe e é diferente de 0
-    valor_real = livro_original[target_col].values[0] if target_col in livro_original.columns else 0
-    tem_valor_real = valor_real > 0
+    # Para rolling window, não mostrar valor real de anos futuros
+    if target_year > model_target_year:
+        valor_real = 0
+        tem_valor_real = False
+    else:
+        # Verificar se valor real existe e é diferente de 0
+        valor_real = livro_original[target_col].values[0] if target_col in livro_original.columns else 0
+        tem_valor_real = valor_real > 0
     
-    # Construir histórico (apenas anos com dados)
-    colunas_fat = [col for col in livro_original.columns if col.startswith('fat_')]
+    # Construir histórico usando dados ORIGINAIS (não shiftados)
+    # Isso garante que o gráfico mostre os valores reais históricos
+    colunas_fat = [col for col in livro_historico_original.columns if col.startswith('fat_')]
     historico = {}
     for col in sorted(colunas_fat):
         ano = col.replace('fat_', '')
-        valor = livro_original[col].values[0]
+        valor = livro_historico_original[col].values[0]
         # Incluir no histórico apenas se tiver valor
         if valor > 0 or int(ano) < target_year:
             historico[ano] = valor
@@ -655,15 +792,21 @@ def main():
     else:
         data = load_data(data_path)
     
+    # ========================================================================
+    # PREPARAR DADOS - Sempre treina para 2026 como base
+    # ========================================================================
+    
+    # Para anos futuros (2027+), sempre treinamos modelo para 2026
+    # e depois usamos deslocamento temporal
+    model_target_year = 2026 if target_year >= 2027 else target_year
+    
     # Preparar dados pivot
-    data_pivot = prepare_pivot_data(data, target_year)
+    data_pivot = prepare_pivot_data(data, model_target_year)
     
     # Encoding e normalização
     X, y, label_encoder, scaler, scaler_y, data_pivot_encoded = encode_and_normalize_data(
-        data_pivot, target_year
+        data_pivot, model_target_year
     )
-    
-    print(X)
 
     # ========================================================================
     # TREINAR MODELO (AUTO-CACHE)
@@ -673,7 +816,7 @@ def main():
     
     if 'model_dict' not in st.session_state:
         need_training = True
-    elif st.session_state.get('target_year') != target_year:
+    elif st.session_state.get('model_target_year') != model_target_year:
         need_training = True
         st.cache_resource.clear()
         # Limpar previsões antigas quando mudar o ano
@@ -684,8 +827,9 @@ def main():
     
     if need_training:
         with st.spinner("⏳ Treinando modelo XGBoost com tunagem de hiperparâmetros... Isso pode levar alguns minutos."):
-            model_dict = train_xgboost_with_tuning(X, y, target_year)
+            model_dict = train_xgboost_with_tuning(X, y, model_target_year)
             st.session_state['model_dict'] = model_dict
+            st.session_state['model_target_year'] = model_target_year
             st.session_state['target_year'] = target_year
             st.session_state['X_columns'] = X.columns.tolist()
             st.session_state['data_pivot'] = data_pivot
@@ -693,9 +837,12 @@ def main():
             st.session_state['label_encoder'] = label_encoder
             st.session_state['scaler'] = scaler
             st.session_state['scaler_y'] = scaler_y
-        st.success("✅ Modelo treinado com sucesso!")
+        st.success(f"✅ Modelo treinado para {model_target_year}!")
+        if target_year != model_target_year:
+            st.info(f"📊 Este modelo será usado para prever {target_year} via rolling window")
     else:
         model_dict = st.session_state['model_dict']
+        model_target_year = st.session_state['model_target_year']
         X_columns = st.session_state['X_columns']
         data_pivot = st.session_state['data_pivot']
         data_pivot_encoded = st.session_state['data_pivot_encoded']
@@ -730,7 +877,9 @@ def main():
                         st.session_state['scaler'],
                         st.session_state['scaler_y'],
                         st.session_state['model_dict'],
-                        st.session_state['X_columns']
+                        st.session_state['X_columns'],
+                        target_year,
+                        st.session_state['model_target_year']
                     )
                     st.session_state['df_previsoes'] = df_previsoes
                 st.success(f"✅ {len(df_previsoes)} previsões geradas!")
@@ -918,7 +1067,9 @@ def main():
                     scaler,
                     scaler_y,
                     model_dict,
-                    X_columns
+                    X_columns,
+                    target_year,
+                    model_target_year
                 )
                 
                 if pred is not None:
@@ -992,21 +1143,31 @@ def main():
                 # Criar gráfico de barras
                 fig = go.Figure()
                 
-                # Separar anos anteriores e target_year
-                anos_anteriores = [ano for ano in anos if int(ano) < target_year]
-                valores_anteriores = [info['historico'][ano] for ano in anos_anteriores]
+                # Separar anos históricos (barras azuis) do target_year
+                # Para rolling window (2027+), incluir TODOS os anos até model_target_year (incluindo ele)
+                # pois são dados reais disponíveis
+                if target_year > model_target_year:
+                    # Rolling window: mostrar até model_target_year (inclusive)
+                    # Ex: para 2027, mostrar 2022-2026
+                    anos_para_grafico = [ano for ano in anos if int(ano) <= model_target_year]
+                else:
+                    # Normal: mostrar todos os anos anteriores ao target
+                    anos_para_grafico = [ano for ano in anos if int(ano) < target_year]
                 
-                # Barras dos anos anteriores (azul)
-                fig.add_trace(go.Bar(
-                    x=anos_anteriores,
-                    y=valores_anteriores,
-                    name='Histórico',
-                    marker_color='#1f77b4',
-                    text=valores_anteriores,
-                    texttemplate='%{text:,.0f}',
-                    textposition='outside',
-                    hovertemplate='Ano: %{x}<br>Tiragem: %{y:,.0f}<extra></extra>'
-                ))
+                valores_para_grafico = [info['historico'][ano] for ano in anos_para_grafico]
+                
+                # Barras dos anos históricos (azul)
+                if len(anos_para_grafico) > 0:
+                    fig.add_trace(go.Bar(
+                        x=anos_para_grafico,
+                        y=valores_para_grafico,
+                        name='Histórico',
+                        marker_color='#1f77b4',
+                        text=valores_para_grafico,
+                        texttemplate='%{text:,.0f}',
+                        textposition='outside',
+                        hovertemplate='Ano: %{x}<br>Tiragem: %{y:,.0f}<extra></extra>'
+                    ))
                 
                 # Se target_year tem valor real, adicionar barra verde
                 if info['tem_valor_real']:
@@ -1021,11 +1182,11 @@ def main():
                         hovertemplate='Ano: %{x}<br>Tiragem Real: %{y:,.0f}<extra></extra>'
                     ))
                 
-                # Adicionar linha da previsão
+                # Adicionar marcador da previsão (sempre mostrar)
                 fig.add_trace(go.Scatter(
                     x=[str(target_year)],
                     y=[pred],
-                    mode='markers',
+                    mode='markers+text',
                     name=f'Previsão {target_year}',
                     marker=dict(color='#ff7f0e', size=15, symbol='diamond'),
                     text=[f'{pred:,.0f}'],
@@ -1045,8 +1206,11 @@ def main():
                 
                 st.plotly_chart(fig, width="stretch")
                 
-                # Legenda
-                st.caption(f"🔵 Anos históricos | 🟢 Valor real (se disponível) | 🟠 Previsão do modelo")
+                # Legenda adaptada
+                if info['tem_valor_real']:
+                    st.caption(f"🔵 Anos históricos | 🟢 Valor real de {target_year} | 🟠 Previsão do modelo")
+                else:
+                    st.caption(f"🔵 Anos históricos (até {model_target_year-1}) | 🟠 Previsão para {target_year}")
             
             with col2:
                 st.subheader("📈 Análise de Cenários")
