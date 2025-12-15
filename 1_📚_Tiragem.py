@@ -36,16 +36,21 @@ def load_data(file_path):
         st.stop()
 
 
-def prepare_pivot_data(data, target_year):
+def prepare_pivot_data(data, target_year, min_historical_years=2):
     """
     Prepara dados no formato pivot seguindo nova_base.ipynb
+    
+    NOVA ABORDAGEM: Filtra livros que não têm histórico suficiente nos anos anteriores
+    Isso evita treinar com livros que só aparecem no target_year
     
     Args:
         data: DataFrame original
         target_year: Ano alvo
+        min_historical_years: Número mínimo de anos com dados > 0 antes do target_year
     
     Returns:
-        data_pivot: DataFrame pivotado pronto para treino
+        data_pivot: DataFrame pivotado pronto para treino (apenas livros com histórico)
+        data_pivot_completo: DataFrame com TODOS os livros (para previsão)
     """
     # 1. Limpar dados
     data = data.copy()
@@ -53,7 +58,7 @@ def prepare_pivot_data(data, target_year):
     data = data.drop(columns=[col for col in columns_to_drop if col in data.columns], errors='ignore')
     
     # 2. Criar pivot table
-    data_pivot = data.pivot_table(
+    data_pivot_completo = data.pivot_table(
         index='NOME TRATADO',
         columns='ANO LETIVO',
         values='QTD_FINAL',
@@ -62,19 +67,18 @@ def prepare_pivot_data(data, target_year):
     )
     
     # Renomear colunas para fat_{ano}
-    data_pivot.columns = [f'fat_{int(col)}' for col in data_pivot.columns]
-    data_pivot = data_pivot.reset_index()
-    data_pivot = data_pivot.rename(columns={'NOME TRATADO': 'livro'})
+    data_pivot_completo.columns = [f'fat_{int(col)}' for col in data_pivot_completo.columns]
+    data_pivot_completo = data_pivot_completo.reset_index()
+    data_pivot_completo = data_pivot_completo.rename(columns={'NOME TRATADO': 'livro'})
     
     # 3. Verificar se target_year existe
     target_col = f'fat_{target_year}'
-    if target_col not in data_pivot.columns:
+    if target_col not in data_pivot_completo.columns:
         st.warning(f"⚠️ Ano {target_year} não encontrado nos dados. Adicionando coluna vazia para previsão.")
-        data_pivot[target_col] = 0
+        data_pivot_completo[target_col] = 0
     
-    # 4. Calcular quartis (Q1, Q2, Q3) usando APENAS anos ANTERIORES ao target_year
-    # Exemplo: se target_year = 2025, usa apenas 2022-2024
-    colunas_fat = [col for col in data_pivot.columns 
+    # 4. Identificar colunas de anos anteriores ao target_year
+    colunas_fat = [col for col in data_pivot_completo.columns 
                    if col.startswith('fat_')]
     
     # Extrair anos e filtrar apenas os anteriores ao target_year
@@ -91,27 +95,59 @@ def prepare_pivot_data(data, target_year):
         st.info(f"Anos disponíveis nos dados: {', '.join([col.replace('fat_', '') for col in colunas_fat])}")
         st.stop()
     
-    # Calcular quartis usando APENAS anos anteriores
-    data_pivot['Q1'] = data_pivot[colunas_fat_anteriores].apply(lambda row: row.quantile(0.25), axis=1)
-    data_pivot['Q2'] = data_pivot[colunas_fat_anteriores].apply(lambda row: row.quantile(0.50), axis=1)
-    data_pivot['Q3'] = data_pivot[colunas_fat_anteriores].apply(lambda row: row.quantile(0.75), axis=1)
-    data_pivot['ot'] = (data_pivot[f'fat_{target_year-1}'] * 1.1).round()
-    data_pivot['ps'] = (data_pivot[f'fat_{target_year-1}'] * 0.95).round()
+    # 5. FILTRO CRÍTICO: Remover livros SEM histórico adequado
+    # Contar quantos anos anteriores têm valores > 0 para cada livro
+    data_pivot_completo['anos_com_historico'] = (data_pivot_completo[colunas_fat_anteriores] > 0).sum(axis=1)
     
-    # IMPORTANTE: Para treino, filtrar apenas livros onde target_year > 0
-    # Isso evita treinar com zeros (dados ausentes)
-    total_antes = len(data_pivot)
+    # Filtrar livros com histórico mínimo
+    mascara_historico = data_pivot_completo['anos_com_historico'] >= min_historical_years
+    
+    # NOVO FILTRO: Remover livros que NÃO EXISTEM no target_year (valor = 0)
+    # Se o livro tem fat_target_year = 0, significa que ele não existe naquele ano
+    mascara_existe_no_target = data_pivot_completo[target_col] > 0
+    
+    # Combinar os dois filtros: histórico suficiente E existe no target year
+    mascara_final = mascara_historico & mascara_existe_no_target
+    data_pivot = data_pivot_completo[mascara_final].copy()
+    
+    total_livros = len(data_pivot_completo)
+    livros_com_historico = mascara_historico.sum()
+    livros_sem_target = (~mascara_existe_no_target).sum()
+    livros_validos = len(data_pivot)
+    
+    if livros_validos < total_livros:
+        st.warning(f"⚠️ Filtrados {total_livros - livros_validos} livros:")
+        if livros_com_historico < total_livros:
+            st.info(f"   • {total_livros - livros_com_historico} sem histórico adequado (< {min_historical_years} anos)")
+        if livros_sem_target > 0:
+            st.info(f"   • {livros_sem_target} não existem em {target_year} (valor = 0)")
+        st.success(f"✅ Usando {livros_validos} livros válidos (com histórico E presentes em {target_year})")
+    
+    # Remover coluna auxiliar
+    data_pivot = data_pivot.drop(columns=['anos_com_historico'])
+    data_pivot_completo = data_pivot_completo.drop(columns=['anos_com_historico'])
+    
+    # 6. Calcular quartis usando APENAS anos anteriores (EXCLUINDO ZEROS)
+    # Zeros representam anos em que o livro não existia, não devem entrar no cálculo
+    for df in [data_pivot, data_pivot_completo]:
+        # Filtrar apenas valores > 0 antes de calcular quartis
+        df['Q1'] = df[colunas_fat_anteriores].apply(lambda row: row[row > 0].quantile(0.25) if len(row[row > 0]) > 0 else 0, axis=1)
+        df['Q2'] = df[colunas_fat_anteriores].apply(lambda row: row[row > 0].quantile(0.50) if len(row[row > 0]) > 0 else 0, axis=1)
+        df['Q3'] = df[colunas_fat_anteriores].apply(lambda row: row[row > 0].quantile(0.75) if len(row[row > 0]) > 0 else 0, axis=1)
+        
+        # OT e PS: baseados no ano anterior
+        df['ot'] = (df[f'fat_{target_year-1}'] * 1.1).round()
+        df['ps'] = (df[f'fat_{target_year-1}'] * 0.95).round()
+    
+    # 7. Verificar target_year
     livros_com_target = (data_pivot[target_col] > 0).sum()
     
     if livros_com_target == 0:
-        # Se NENHUM livro tem valor no target_year (caso de 2027 sem dados reais)
-        # Não filtramos, pois precisamos fazer previsão para todos
-        st.info(f"📊 Modo previsão para {target_year}: {total_antes} livros")
+        st.info(f"📊 Modo previsão para {target_year}: {livros_com_historico} livros com histórico")
     else:
-        # Alguns livros têm valores
-        st.info(f"📊 Dados preparados: {total_antes} livros")
+        st.info(f"📊 Dados preparados: {livros_com_historico} livros (com histórico e target)")
 
-    return data_pivot
+    return data_pivot, data_pivot_completo
 
 
 def shift_data_for_prediction(data_pivot, target_year, model_target_year):
@@ -193,6 +229,9 @@ def encode_and_normalize_data(data_pivot, target_year):
     """
     Aplica Label Encoding e Normalização seguindo nova_base.ipynb
     
+    IMPORTANTE: data_pivot já vem filtrado (apenas livros com histórico)
+    pela função prepare_pivot_data
+    
     Returns:
         X, y, label_encoder, scaler, scaler_y, data_pivot_encoded
     """
@@ -200,8 +239,8 @@ def encode_and_normalize_data(data_pivot, target_year):
     data_pivot_original = data_pivot.copy()  # GUARDAR DADOS ORIGINAIS
     target_col = f'fat_{target_year}'
     
-    # FILTRO CRÍTICO: Remover livros com target_year = 0 ANTES do treino
-    # Isso garante que o modelo só aprenda com dados reais
+    # FILTRO: Remover livros com target_year = 0 ANTES do treino
+    # Mesmo com histórico, se não tem target, não pode treinar
     livros_validos = data_pivot_encoded[target_col] > 0
     total_livros = len(data_pivot_encoded)
     livros_com_target = livros_validos.sum()
@@ -221,12 +260,14 @@ def encode_and_normalize_data(data_pivot, target_year):
             livros_validos_treino = data_pivot_for_training_original[target_col] > 0
             data_pivot_for_training_original = data_pivot_for_training_original[livros_validos_treino].copy()
             
+            st.success(f"✅ Usando {len(data_pivot_for_training_original)} livros com histórico e dados de {ano_anterior} para treino")
         else:
             st.error(f"❌ Impossível treinar: dados insuficientes")
             st.stop()
     else:
         # Caso normal: filtrar apenas livros com valores no target_year
         data_pivot_for_training_original = data_pivot_original[livros_validos].copy()
+        st.success(f"✅ Treinando com {len(data_pivot_for_training_original)} livros com histórico e target válido")
     
     # 1. Label Encoding para 'livro'
     label_encoder = LabelEncoder()
@@ -480,24 +521,8 @@ def train_xgboost_with_tuning(_X, _y, target_year):
         }
     }
     
-    st.success(f"""
-    ✅ **Modelo XGBoost treinado com sucesso!**
-    
-    **Parâmetros Finais:**
-    - max_depth: {parameters['max_depth']}
-    - min_child_weight: {parameters['min_child_weight']}
-    - gamma: {parameters['gamma']}
-    - subsample: {parameters['subsample']}
-    - colsample_bytree: {parameters['colsample_bytree']}
-    - reg_alpha: {parameters['reg_alpha']}
-    - reg_lambda: {parameters['reg_lambda']}
-    - n_trees: {num_boost_round}
-    
-    **Métricas no Teste:**
-    - RMSE: {metrics['test']['rmse']:.4f}
-    - MAE: {metrics['test']['mae']:.4f}
-    - R²: {metrics['test']['r2']:.4f}
-    """)
+    # Mensagem simplificada de sucesso
+    st.success("✅ Modelo XGBoost treinado com sucesso!")
     
     return {
         'model': xgbFinal,
@@ -597,7 +622,7 @@ def predict_all_books(data_pivot, label_encoder, scaler, scaler_y, model_dict, X
         
         # Erro (se houver valor real)
         erro_absoluto = abs(pred_real - valor_real) if tem_valor_real else None
-        erro_percentual = (erro_absoluto / valor_real * 100) if tem_valor_real and valor_real > 0 else None
+        erro_percentual = ((erro_absoluto / valor_real) * 100) if tem_valor_real and valor_real > 0 else None
         
         resultados.append({
             'Livro': livro_nome,
@@ -693,20 +718,32 @@ def predict_for_book(livro_nome, data_pivot, data_pivot_encoded, label_encoder,
         valor_real = 0
         tem_valor_real = False
     else:
-        # Verificar se valor real existe e é diferente de 0
-        valor_real = livro_original[target_col].values[0] if target_col in livro_original.columns else 0
+        # IMPORTANTE: Usar dados ORIGINAIS (não shiftados) para valor real
+        # Garante que erro seja calculado com valores reais, não normalizados
+        valor_real = livro_historico_original[target_col].values[0] if target_col in livro_historico_original.columns else 0
         tem_valor_real = valor_real > 0
     
     # Construir histórico usando dados ORIGINAIS (não shiftados)
     # Isso garante que o gráfico mostre os valores reais históricos
     colunas_fat = [col for col in livro_historico_original.columns if col.startswith('fat_')]
     historico = {}
+    valores_historicos = []
+
     for col in sorted(colunas_fat):
         ano = col.replace('fat_', '')
         valor = livro_historico_original[col].values[0]
         # Incluir no histórico apenas se tiver valor
         if valor > 0 or int(ano) < target_year:
             historico[ano] = valor
+            if valor > 0 and int(ano) < target_year:
+                valores_historicos.append(valor) 
+    
+    media_historica = np.mean(valores_historicos) if len(valores_historicos) > 0 else 0
+    desvio_padrao = np.std(valores_historicos) if len(valores_historicos) > 1 else 0
+    
+    # Calcular máximo e mínimo dos valores históricos
+    max_historico = np.max(valores_historicos) if len(valores_historicos) > 0 else 0
+    min_historico = np.min(valores_historicos) if len(valores_historicos) > 0 else 0
     
     info_dict = {
         'livro': livro_nome,
@@ -720,6 +757,10 @@ def predict_for_book(livro_nome, data_pivot, data_pivot_encoded, label_encoder,
         'Q3': livro_original['Q3'].values[0],
         'ot': livro_original['ot'].values[0],
         'ps': livro_original['ps'].values[0],
+        'media': media_historica,
+        'desvio_padrao': desvio_padrao,
+        'max_historico': max_historico,
+        'min_historico': min_historico,
         'historico': historico
     }
     
@@ -733,13 +774,12 @@ def predict_for_book(livro_nome, data_pivot, data_pivot_encoded, label_encoder,
 def main():
     # Configuração da página
     st.set_page_config(
-        page_title="Previsão de Tiragem - XGBoost",
+        page_title="Previsão de Tiragem Poliedro",
         page_icon="📚",
         layout="wide"
     )
     
-    st.title("📚 Sistema de Previsão de Tiragem")
-    st.markdown("**Modelo XGBoost com Tunagem Automática de Hiperparâmetros**")
+    st.title("Sistema de Previsão de Tiragem")
     st.markdown("---")
     
     # ========================================================================
@@ -800,8 +840,12 @@ def main():
     # e depois usamos deslocamento temporal
     model_target_year = 2026 if target_year >= 2027 else target_year
     
-    # Preparar dados pivot
-    data_pivot = prepare_pivot_data(data, model_target_year)
+    # Preparar dados pivot (retorna 2 DataFrames: filtrado para treino e completo para previsão)
+    data_pivot, data_pivot_completo = prepare_pivot_data(data, model_target_year, min_historical_years=2)
+    
+    # IMPORTANTE: Para previsões, usar APENAS data_pivot (livros com histórico)
+    # Isso garante que label_encoder conhece todos os livros
+    data_pivot_para_previsao = data_pivot.copy()
     
     # Encoding e normalização
     X, y, label_encoder, scaler, scaler_y, data_pivot_encoded = encode_and_normalize_data(
@@ -832,7 +876,7 @@ def main():
             st.session_state['model_target_year'] = model_target_year
             st.session_state['target_year'] = target_year
             st.session_state['X_columns'] = X.columns.tolist()
-            st.session_state['data_pivot'] = data_pivot
+            st.session_state['data_pivot'] = data_pivot_para_previsao
             st.session_state['data_pivot_encoded'] = data_pivot_encoded
             st.session_state['label_encoder'] = label_encoder
             st.session_state['scaler'] = scaler
@@ -870,6 +914,7 @@ def main():
         
         with col1:
             if st.button("🚀 Gerar Previsões", type="primary"):
+                # Usar data_pivot (apenas livros com histórico válido)
                 with st.spinner(f"⏳ Gerando previsões para {len(st.session_state['data_pivot'])} livros..."):
                     df_previsoes = predict_all_books(
                         st.session_state['data_pivot'],
@@ -941,11 +986,11 @@ def main():
                 
                 with col5:
                     if df_previsoes['Erro %'].notna().any():
-                        erro_medio = df_previsoes['Erro %'].mean()
+                        erro_medio = df_previsoes['Erro Absoluto'].mean()
                         st.metric(
-                            "📉 Erro Médio",
-                            f"{erro_medio:.1f}%",
-                            help="Erro percentual médio (quando valor real disponível)"
+                            "📉 Erro Absoluto Médio",
+                            f"{erro_medio:.1f}",
+                            help="Erro Absoluto (Previsão - Real)"
                         )
                     else:
                         st.metric(
@@ -1033,7 +1078,7 @@ def main():
             key="busca_analise_individual"
         )
         
-        # Filtrar livros com base na busca
+        # Filtrar livros com base na busca (usar data_pivot - apenas livros válidos)
         todos_livros = sorted(data_pivot['livro'].unique())
         if busca_livro:
             livros_filtrados = [livro for livro in todos_livros 
@@ -1058,7 +1103,7 @@ def main():
         with col2:
             st.markdown("<br>", unsafe_allow_html=True)
             if livro_selecionado and st.button("🔮 Prever", type="primary", key="btn_prever_individual"):
-                # Fazer previsão
+                # Fazer previsão (usar data_pivot - apenas livros válidos)
                 pred, info = predict_for_book(
                     livro_selecionado,
                     data_pivot,
@@ -1123,9 +1168,9 @@ def main():
             
             with col4:
                 st.metric(
-                    label="📈 Mediana)",
-                    value=f"{info['Q2']:,.0f}",
-                    help="Mediana histórica"
+                    label="📈 Média",
+                    value=f"{info['media']:,.0f}",
+                    help="Média histórica"
                 )
             
             # Detalhes adicionais
@@ -1286,19 +1331,39 @@ def main():
             
             # Quartis e métricas abaixo do gráfico
             st.markdown("---")
-            st.subheader("📈 Quartis e Métricas")
+            st.subheader("📈 Estatísticas Históricas")
             
             col1, col2, col3, col4, col5 = st.columns(5)
             with col1:
-                st.metric("Q1 (25%)", f"{info['Q1']:,.0f}")
+                st.metric(
+                    "Q1 (25%)", 
+                    f"{info['Q1']:,.0f}",
+                    help="1º Quartil - 25% dos valores históricos (excluindo zeros) estão abaixo deste valor"
+                )
             with col2:
-                st.metric("Q2 (50%)", f"{info['Q2']:,.0f}")
+                st.metric(
+                    "Q2 (Mediana)", 
+                    f"{info['Q2']:,.0f}",
+                    help="Mediana - 50% dos valores históricos (excluindo zeros) estão abaixo deste valor"
+                )
             with col3:
-                st.metric("Q3 (75%)", f"{info['Q3']:,.0f}")
+                st.metric(
+                    "Q3 (75%)", 
+                    f"{info['Q3']:,.0f}",
+                    help="3º Quartil - 75% dos valores históricos (excluindo zeros) estão abaixo deste valor"
+                )
             with col4:
-                st.metric(f"OT (Faturamento {target_year-1} * 1.1)", f"{info['ot']:,.0f}")
+                st.metric(
+                    "Desvio Padrão", 
+                    f"{info['desvio_padrao']:,.0f}",
+                    help="Desvio padrão dos valores históricos - mede a dispersão dos dados"
+                )
             with col5:
-                st.metric(f"PS (Faturamento {target_year-1} * 0.95)", f"{info['ps']:,.0f}")
+                st.metric(
+                    "Amplitude", 
+                    f"{info['max_historico'] - info['min_historico']:,.0f}",
+                    help=f"Diferença entre máximo ({info['max_historico']:,.0f}) e mínimo ({info['min_historico']:,.0f})"
+                )
             
             # Informação sobre anos usados nos quartis
             anos_usados = [ano for ano in info['historico'].keys() if int(ano) < target_year]
