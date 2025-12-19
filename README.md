@@ -1,105 +1,290 @@
-# 📊 Sistema de Previsão de Tiragem - RPVMM Poliedro
+# 📚 Sistema de Previsão de Tiragem de Livros Didáticos
 
-Sistema avançado de previsão de tiragem de livros usando **XGBoost** (Extreme Gradient Boosting) com otimização automática de hiperparâmetros e interface web interativa em Streamlit.
+Sistema completo de previsão de tiragem usando **XGBoost** com tunagem automática de hiperparâmetros e interface web interativa multi-página em **Streamlit**.
 
-## 🎯 Descrição
+[![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/)
+[![Streamlit](https://img.shields.io/badge/Streamlit-1.28+-red.svg)](https://streamlit.io/)
+[![XGBoost](https://img.shields.io/badge/XGBoost-2.0+-green.svg)](https://xgboost.readthedocs.io/)
+[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Aplicação que prediz a tiragem (quantidade de produção) de livros para anos futuros usando aprendizado de máquina de última geração. O sistema considera:
-- **Histórico de faturamento** por ano (2022-2026)
-- **Características dos livros** (nome, coleção)
-- **Métricas estatísticas** (quartis Q1, Q2, Q3)
-- **Cenários de tiragem** (OT: Otimista, PS: Pessimista)
-- **Modelo: XGBoost** com tunagem automática de hiperparâmetros via GridSearchCV
+---
+
+## 🎯 Visão Geral
+
+Sistema de **previsão de demanda** para livros didáticos que utiliza aprendizado de máquina avançado para estimar a tiragem futura com base em dados históricos. Desenvolvido para o **Desafio 2 - Tiragem** do programa RPVMM Poliedro.
+
+### 🔑 Características Principais
+
+- 🤖 **Modelo XGBoost Tunado**: Otimização automática em 5 etapas sequenciais com GridSearchCV
+- 📊 **Dashboard Analítico**: Visualizações interativas com Plotly (5 abas temáticas)
+- 🔄 **Rolling Window**: Previsões para anos futuros sem dados históricos
+- 📈 **Estatísticas Avançadas**: Quartis, média, desvio padrão, outliers
+- 💾 **Export/Import**: Download de previsões em CSV e upload de novos dados
+- ⚡ **Performance**: Cache inteligente e processamento otimizado
+- 📱 **Responsivo**: Interface adaptável para diferentes resoluções
 
 ## 📁 Estrutura do Projeto
 
 ```
-├── app.py                          # 🚀 Interface Streamlit principal
-├── requirements.txt                # 📦 Dependências Python
-├── README.md                       # 📖 Este arquivo
-├── .gitignore                      # 🚫 Arquivos ignorados pelo Git
+RPVMM-Poliedro-Desafio2/
 │
-├── data/                           # 📂 Dados brutos (input)
-│   ├── Desafio 2 - Tiragem - Base de Dados - Base por Componente.csv
-│   └── Desafio 2 - Tiragem - Base de Dados - Base por Coleção.csv
+├── 1_📚_Tiragem.py                    # 🎯 PÁGINA PRINCIPAL - Previsão com XGBoost
+├── pages/
+│   └── 2_📊_Dashboard.py              # 📊 Dashboard analítico interativo
 │
-├── scripts/                        # 🔧 Scripts de processamento
-│   └── export_comp_agg.py         # Processa dados brutos → dados_base.csv
+├── data/                              # 📂 Dados originais (CSV)
+│   ├── TiragemDados.csv               # ⭐ Dataset principal
+│   ├── Desafio 2 - Base por Componente.csv
+│   └── Desafio 2 - Base por Coleção.csv
 │
-├── models/                         # 💾 Dados processados e modelos treinados
-│   └── dados_base.csv             # Dataset ML-ready (gerado automaticamente)
+├── notebooks/                         # 📓 Análises exploratórias
+│   ├── nova_base.ipynb                # ⭐ Notebook principal do modelo
+│   ├── XGBRegressor_Experiment.ipynb  # Experimentos com XGBoost
+│   ├── analise_BasePorColecao.ipynb   # Análise por coleção
+│   ├── modelo_analise_de_vies.ipynb   # Análise de viés
+│   └── modelo_tiragem_best_model.ipynb # Melhor modelo
 │
-└── notebooks/                      # 📓 Análises exploratórias (desenvolvimento)
-    ├── analise_BasePorColecao.ipynb
-    ├── modelo_analise_de_vies.ipynb
-    └── modelo_tiragem_best_model.ipynb
+├── models/                            # 💾 Dados processados e previsões
+│   ├── previsoes_todos_livros.csv     # Previsões exportadas
+│   ├── dados_base.csv                 # Dataset processado
+│   ├── train_predictions.csv          # Previsões de treino
+│   ├── val_predictions.csv            # Previsões de validação
+│   └── test_predictions.csv           # Previsões de teste
+│
+├── __tests__/                         # 🧪 Testes automatizados
+│   ├── test_full_flow.py              # Teste completo do fluxo
+│   ├── test_integration.py            # Testes de integração
+│   ├── test_predictions.py            # Testes de previsão
+│   ├── test_rolling_window_simplified.py # Testes de rolling window
+│   └── test_streamlit_flow.py         # Testes da interface
+│
+├── requirements.txt                   # 📦 Dependências Python
+├── README.md                          # 📖 Este arquivo
+└── .gitignore                        # 🚫 Arquivos ignorados pelo Git
 ```
 
-## 🚀 Como Usar
+---
 
-### 1. Instalação
+## 🚀 Instalação e Execução
 
+### Pré-requisitos
+
+- **Python 3.12+** (recomendado Python 3.12.0 ou superior)
+- **pip** (gerenciador de pacotes Python)
+- **Git** (para clonar o repositório)
+
+### Passo a Passo
+
+1. **Clone o repositório**
 ```bash
-# Clone o repositório
-git clone <repository-url>
+git clone <URL_DO_REPOSITORIO>
 cd RPVMM-Poliedro-Desafio2
+```
 
-# Crie um ambiente virtual (recomendado)
-python3 -m venv venv
-source venv/bin/activate  # Linux/Mac
-# ou
-venv\Scripts\activate  # Windows
+2. **Crie um ambiente virtual** (recomendado)
+```bash
+python -m venv venv
 
-# Instale as dependências
+# Linux/Mac
+source venv/bin/activate
+
+# Windows
+venv\Scripts\activate
+```
+
+3. **Instale as dependências**
+```bash
 pip install -r requirements.txt
 ```
 
-### 2. Executar o App
+**Principais bibliotecas instaladas:**
+- `streamlit==1.28+` - Framework da interface web
+- `xgboost==2.0+` - Modelo de machine learning
+- `pandas`, `numpy` - Manipulação de dados
+- `plotly` - Visualizações interativas
+- `scikit-learn` - Pré-processamento e métricas
 
+4. **Execute a aplicação**
 ```bash
-streamlit run app.py
+streamlit run 1_📚_Tiragem.py
 ```
 
-O navegador abrirá automaticamente em `http://localhost:8501`
-
-### 3. Usar a Interface
-
-1. **Gerar Dados Base** (primeira vez):
-   - Clique no botão "🔄 Gerar Dados Base"
-   - Aguarde o processamento dos CSVs originais
-   - O arquivo `models/dados_base.csv` será criado automaticamente
-
-2. **Selecionar Ano**:
-   - Escolha o ano para previsão (2025, 2026 ou 2027)
-   - O modelo treina automaticamente ao mudar o ano
-
-3. **Upload de Dados Novos** (opcional):
-   - Se tiver dados reais de 2025, faça upload do CSV/Excel
-   - O modelo incorpora os novos dados automaticamente
-
-4. **Ver Previsões**:
-   - Navegue pelas abas:
-     - **📊 Visão Geral**: Métricas e estatísticas
-     - **📈 Previsões**: Tabela com predições por produto
-     - **🎯 Análise**: Gráficos e comparações
-
-## 🔧 Processamento de Dados
-
-### Script: `scripts/export_comp_agg.py`
-
-**O que faz:**
-1. Lê os CSVs da pasta `data/`
-2. Agrega dados por componente
-3. Integra contratos por ano (2022-2025)
-4. Cria features: `contrato_2022`, `contrato_2023`, `contrato_2024`, `contrato_2025`
-5. Gera `models/dados_base.csv`
-
-**Executar manualmente:**
-```bash
-python scripts/export_comp_agg.py
+5. **Acesse no navegador**
+A aplicação abrirá automaticamente em:
+```
+http://localhost:8501
 ```
 
-**Nota:** O app executa isso automaticamente ao clicar em "Gerar Dados Base"
+---
+
+## 💡 Como Usar
+
+### 📚 Página 1: Previsão de Tiragem
+
+Esta é a página principal onde você treina o modelo XGBoost e gera previsões.
+
+#### **Fluxo de Uso:**
+
+1. **Carregamento Automático dos Dados**
+   - A aplicação carrega automaticamente `data/TiragemDados.csv`
+   - Mostra estatísticas iniciais: número de livros, anos disponíveis, registros totais
+
+2. **Treinamento do Modelo**
+   - Clique em **"🚀 Treinar Modelo XGBoost"**
+   - O modelo executa 5 etapas de otimização de hiperparâmetros (GridSearchCV)
+   - Exibe progresso, métricas (R², MAE, RMSE), e melhores parâmetros encontrados
+   - **Tempo estimado:** 2-5 minutos dependendo do hardware
+
+3. **Modo de Previsão**
+   - **Modo Individual**: Pesquise um livro específico e veja sua previsão para 2026
+   - **Modo Completo**: Gere previsões para todos os 876 livros válidos
+   - **Modo Rolling Window**: Faça previsões para anos futuros (2027, 2028, ...)
+
+4. **Exportação**
+   - Baixe as previsões em formato CSV
+   - Arquivo incluirá: livro, previsão, intervalo de confiança, quartis, cenários pessimista/otimista
+
+#### **Exemplo de Previsão Individual:**
+```
+📖 Livro: MATEMÁTICA - 6º ANO
+📊 Previsão 2026: 5.247 unidades
+📈 Intervalo de Confiança: [4.980 - 5.514]
+```
+
+---
+
+### 📊 Página 2: Dashboard Analítico
+
+Dashboard interativo com 5 abas temáticas para exploração visual dos dados.
+
+#### **🏠 Aba 1: Panorama Geral**
+- **Gráficos:** Linha (evolução temporal), Área (tendências acumuladas), Barra (comparação por ano)
+- **Métricas:** Total de tiragem, crescimento anual, livros ativos
+- **Filtros:** Selecione ano inicial, final, livros específicos
+
+#### **🔍 Aba 2: Análise Detalhada por Livro**
+- **Gráfico de linha:** Histórico completo de um livro (2010-2026)
+- **Tabela estatística:** Média, mediana, Q1/Q2/Q3, desvio padrão, amplitude
+- **Cenários:** Projeções pessimista e otimista
+- **Uso:** Entenda o comportamento individual de cada título
+
+#### **📦 Aba 3: Análise por Componente**
+- **Box Plot:** Visualização de distribuição com quartis, outliers, e média (◇)
+- **Interpretação:** 
+  - **Caixa:** 50% central dos dados (Q1 a Q3)
+  - **Linha na caixa:** Mediana (Q2)
+  - **Whiskers:** Amplitude até 1.5×IQR
+  - **Pontos:** Outliers além dos whiskers
+  - **Losango (◇):** Média aritmética ± 1 desvio padrão
+- **Tabela:** Estatísticas descritivas completas
+
+#### **📊 Aba 4: Comparação de Livros**
+- **Gráfico de linhas múltiplas:** Compare até 10 livros simultaneamente
+- **Tabela comparativa:** Métricas lado a lado (média, crescimento, variação)
+- **Heatmap:** Matriz de correlação entre livros
+
+#### **🌟 Aba 5: Rankings e Insights**
+- **Top 10 Livros:** Maior tiragem, maior crescimento, maior variabilidade
+- **Bottom 10:** Menores tiragens, maiores quedas
+- **Gráficos de pizza:** Distribuição por disciplina, segmento, ano escolar
+- **Insights automáticos:** Padrões identificados nos dados
+
+---
+
+## 🏗️ Arquitetura do Sistema
+
+### Fluxo de Dados
+
+```
+┌─────────────────┐
+│  data/          │
+│  TiragemDados   │  ← CSV Longitudinal (NOME, ANO, QTD)
+│  .csv          │
+└────────┬────────┘
+         │ Leitura
+         ▼
+┌─────────────────────────────┐
+│  Transformação Pivot        │
+│  prepare_pivot_data()       │
+│  ────────────────────────   │
+│  1. Livro × Anos (tabela)  │
+│  2. Filtros aplicados:      │
+│     - Histórico ≥2 anos    │
+│     - Tiragem 2026 > 0     │
+│  3. Resultado: 876 livros  │
+└───────────┬─────────────────┘
+            │
+            ▼
+┌─────────────────────────────┐
+│  Feature Engineering        │
+│  encode_and_normalize()     │
+│  ────────────────────────   │
+│  • Label Encoding (livros)  │
+│  • Cálculo de Quartis       │
+│  • Cenários (ps, ot)        │
+│  • StandardScaler           │
+└───────────┬─────────────────┘
+            │
+            ▼
+┌─────────────────────────────┐
+│  Treinamento XGBoost        │
+│  train_xgboost_with_tuning()│
+│  ────────────────────────   │
+│  1. GridSearchCV (5 etapas) │
+│  2. Cross-Validation (5-fold)│
+│  3. Early Stopping          │
+│  4. Melhores parâmetros     │
+└───────────┬─────────────────┘
+            │
+            ├─────────┬─────────┐
+            ▼         ▼         ▼
+      ┌─────────┐ ┌─────────┐ ┌─────────┐
+      │ Treino  │ │ Valid.  │ │  Teste  │
+      │ Preds   │ │ Preds   │ │  Preds  │
+      └─────────┘ └─────────┘ └─────────┘
+            │
+            ▼
+┌─────────────────────────────┐
+│  Previsões 2026             │
+│  predict_for_book()         │
+│  ────────────────────────   │
+│  • Previsão pontual         │
+│  • Intervalo de confiança   │
+│  • Estatísticas descritivas │
+└───────────┬─────────────────┘
+            │
+            ▼
+┌─────────────────────────────┐
+│  Export CSV / Dashboard     │
+│  models/previsoes_*.csv     │
+└─────────────────────────────┘
+```
+
+### Componentes Principais
+
+#### **Backend (Modelo)**
+- **Arquivo:** `1_📚_Tiragem.py`
+- **Funções principais:**
+  - `prepare_pivot_data()`: Transforma dados longitudinais em tabela pivotada
+  - `encode_and_normalize_data()`: Pré-processamento (encoding + normalização)
+  - `train_xgboost_with_tuning()`: Treinamento com otimização de hiperparâmetros
+  - `predict_for_book()`: Previsão individual com estatísticas
+  - `shift_data_for_prediction()`: Rolling window para anos futuros
+
+#### **Frontend (Interface)**
+- **Framework:** Streamlit multi-page app
+- **Páginas:**
+  - `1_📚_Tiragem.py`: Interface de previsão (treinamento + predição)
+  - `pages/2_📊_Dashboard.py`: Dashboard analítico (5 abas)
+- **Visualizações:** Plotly (interativas, responsivas)
+- **Cache:** `@st.cache_data` para otimização de performance
+
+#### **Persistência**
+- **Entrada:** `data/TiragemDados.csv`
+- **Saída:** `models/previsoes_todos_livros.csv`
+- **Formato:** CSV com colunas: livro, previsão, intervalo, quartis, cenários
+
+---
 
 ## 🤖 Modelo de Machine Learning: XGBoost
 
@@ -212,32 +397,84 @@ Total: 1018 livros
 └── Teste: ~153 livros (avaliação final)
 ```
 
-### 🔄 Features (Entrada do Modelo)
+### 🔄 Features de Entrada do Modelo
 
-#### **Features Temporais (Histórico de Faturamento)**
-- `fat_2022`: Faturamento em 2022
-- `fat_2023`: Faturamento em 2023
-- `fat_2024`: Faturamento em 2024
-- `fat_2025`: Faturamento em 2025
-- *(Anos adicionais conforme disponibilidade)*
+O modelo XGBoost utiliza **10 features** para prever a tiragem de 2026:
 
-#### **Features Estatísticas (Calculadas)**
-- `Q1`: Primeiro quartil (25%) do histórico de faturamento
-- `Q2`: Segundo quartil (50% - Mediana) do histórico
-- `Q3`: Terceiro quartil (75%) do histórico
-- `ot`: Cenário Otimista = faturamento_ano_anterior × 1.1 (+10%)
-- `ps`: Cenário Pessimista = faturamento_ano_anterior × 0.95 (-5%)
+#### **1. Identificador do Livro**
+- `livro_encoded`: Identificador único (Label Encoding de 0 a 875)
 
-#### **Features Categóricas (Encoded)**
-- `livro_encoded`: Identificador único do livro (Label Encoding)
+#### **2. Histórico de Tiragem (4 anos)**
+- `fat_2022`: Tiragem normalizada de 2022
+- `fat_2023`: Tiragem normalizada de 2023
+- `fat_2024`: Tiragem normalizada de 2024
+- `fat_2025`: Tiragem normalizada de 2025
 
-**Total de Features:** ~11 colunas (varia conforme anos disponíveis)
+#### **3. Estatísticas Descritivas**
+- `Q1`: Primeiro quartil (25%) do histórico completo (excluindo zeros)
+- `Q2`: Mediana (50%) do histórico completo
+- `Q3`: Terceiro quartil (75%) do histórico completo
 
-### 📈 Normalização
+#### **4. Cenários de Projeção**
+- `ps`: Pessimista = tiragem_2025 × 0.95 (-5%)
+- `ot`: Otimista = tiragem_2025 × 1.10 (+10%)
 
-**StandardScaler** é aplicado para normalizar todas as features:
+**Total:** 10 features → 1 target (`fat_2026`)
 
+### 📊 Estrutura dos Dados
+
+#### **Formato Original (CSV Longitudinal)**
+
+```csv
+NOME TRATADO,ANO LETIVO,QTD_FINAL
+MATEMÁTICA - 6º ANO,2022,4850
+MATEMÁTICA - 6º ANO,2023,5120
+MATEMÁTICA - 6º ANO,2024,5340
+PORTUGUÊS - 7º ANO,2022,3200
+PORTUGUÊS - 7º ANO,2023,3450
+...
 ```
+
+**Características:**
+- Formato longo (long format)
+- Cada linha = 1 observação (livro × ano)
+- Total: ~5.000-6.000 registros
+- Usado para: **Dashboard** (visualizações temporais)
+
+#### **Formato Transformado (Pivot Table)**
+
+```csv
+livro,fat_2022,fat_2023,fat_2024,fat_2025,fat_2026,Q1,Q2,Q3,ps,ot
+MATEMÁTICA - 6º ANO,4850,5120,5340,5450,5600,4900,5120,5400,5178,5995
+PORTUGUÊS - 7º ANO,3200,3450,3580,3720,0,3250,3450,3650,3534,4092
+...
+```
+
+**Características:**
+- Formato matricial (wide format)
+- Cada linha = 1 livro com todos os anos como colunas
+- Total: 876 livros válidos (após filtros)
+- Usado para: **Modelo ML** (treinamento XGBoost)
+
+#### **Filtros Aplicados**
+
+1. **Filtro de Histórico**: Livros com pelo menos 2 anos de dados antes de 2026
+   - **Removidos:** 68 livros (6.7%)
+   - **Motivo:** Dados insuficientes para aprendizado
+
+2. **Filtro de Existência**: Livros com tiragem > 0 em 2026
+   - **Removidos:** 74 livros (7.8%)
+   - **Motivo:** Livros descontinuados ou sem demanda
+
+**Resultado Final:** 876 livros (86.1% da base original de 1,018)
+
+### 🎯 Normalização e Pré-processamento
+
+#### **StandardScaler**
+
+Todas as features numéricas são normalizadas:
+
+```python
 x_normalized = (x - μ) / σ
 
 Onde:
@@ -246,75 +483,303 @@ Onde:
 ```
 
 **Por que normalizar?**
-- XGBoost é baseado em árvores (normalmente não precisa)
-- Mas melhora convergência e estabilidade numérica
+- Melhora convergência do modelo
+- Estabilidade numérica
 - Facilita interpretação de importância de features
-- Permite comparação justa entre features de escalas diferentes
+- Comparação justa entre features de escalas diferentes
 
-### 🎯 Target (Saída do Modelo)
+**Exemplo:**
+```
+fat_2025 original: [500, 5000, 15000]
+fat_2025 normalizado: [-0.82, 0.15, 1.67]
+```
 
-**Variável Alvo:** `fat_{target_year}` (Faturamento do ano alvo)
+#### **Label Encoding**
 
-**Tipo:** Regressão (valor contínuo)
-
-**Range típico:** 0 a ~50.000 unidades por livro
-
-**Transformação:**
-- Durante treino: Normalizada com StandardScaler
-- Durante previsão: Desnormalizada para valor real
+Livros categóricos são convertidos para inteiros:
 
 ```python
-# Normalização (treino)
-y_normalized = (y - μ_target) / σ_target
+livro_encoded = LabelEncoder().fit_transform(livro_nome)
 
-# Desnormalização (previsão)
-y_real = (y_normalized × σ_target) + μ_target
+Exemplo:
+"MATEMÁTICA - 6º ANO" → 234
+"PORTUGUÊS - 7º ANO" → 567
+"CIÊNCIAS - 8º ANO" → 128
 ```
 
-### 📊 Saídas do Modelo
+### 📈 Métricas de Desempenho
 
-Para cada livro, o sistema gera:
-
-#### **Previsões Principais**
-- **Previsão {target_year}**: Tiragem prevista pelo modelo
-- **Real {target_year}**: Valor real (se disponível para validação)
-- **Base {ano_anterior}**: Faturamento do ano anterior (referência)
-
-#### **Métricas de Variação**
-- **Variação %**: Percentual de mudança em relação ao ano anterior
-  ```
-  Variação = ((Previsão / Base) - 1) × 100
-  ```
-
-#### **Cenários de Tiragem**
-- **Tiragem Otimista (+5%)**: Base × 1.05
-- **Tiragem Pessimista (-5%)**: Base × 0.95
-
-#### **Métricas de Erro** (quando valor real disponível)
-- **Erro Absoluto**: |Previsão - Real|
-- **Erro %**: (Erro Absoluto / Real) × 100
-
-#### **Quartis Históricos**
-- **Q1 (25%)**: 25% dos anos tiveram tiragem menor que este valor
-- **Q2 (50%)**: Mediana histórica
-- **Q3 (75%)**: 75% dos anos tiveram tiragem menor que este valor
-
-### 📊 Resultados do Modelo
-
-#### **Métricas de Performance (Conjunto de Teste)**
-
-**Exemplo de resultados típicos:**
-
+#### **R² Score (Coeficiente de Determinação)**
 ```
-📊 MÉTRICAS NO CONJUNTO DE TESTE:
-├── RMSE (Root Mean Squared Error): 2,845.32
-├── MAE (Mean Absolute Error): 1,523.67
-├── R² (Coeficiente de Determinação): 0.8542
-└── MAPE (Mean Absolute % Error): ~12-15%
+R² = 1 - (SS_res / SS_tot)
+
+Onde:
+- SS_res = Σ(y_real - y_pred)²
+- SS_tot = Σ(y_real - y_mean)²
 ```
 
 **Interpretação:**
-- **RMSE = 2,845**: Em média, o erro é ~2.845 unidades
+- R² = 1.0: Modelo perfeito (100% da variância explicada)
+- R² = 0.85: Modelo explica 85% da variância dos dados
+- R² < 0: Modelo pior que a média simples
+
+**Resultado típico:** R² ≈ **0.85-0.90** (excelente performance)
+
+#### **MAE (Mean Absolute Error)**
+```
+MAE = (1/n) × Σ|y_real - y_pred|
+```
+
+**Interpretação:**
+- MAE = 500: Erro médio de 500 unidades por previsão
+- Quanto menor, melhor
+- Mesma unidade da variável target (unidades de tiragem)
+
+**Resultado típico:** MAE ≈ **500-1.500 unidades**
+
+#### **RMSE (Root Mean Squared Error)**
+```
+RMSE = √[(1/n) × Σ(y_real - y_pred)²]
+```
+
+**Interpretação:**
+- Penaliza erros grandes mais fortemente que MAE
+- RMSE > MAE indica presença de outliers
+- Mesma unidade da variável target
+
+**Resultado típico:** RMSE ≈ **800-2.000 unidades**
+
+### 🔄 Rolling Window (Previsões Futuras)
+
+Para prever anos além de 2026 (ex: 2027, 2028), usamos a técnica de **rolling window**:
+
+```
+Ano 2027:
+┌─────────────────────────────┐
+│ Entrada: fat_2023, 2024,    │
+│          2025, pred_2026    │  ← Usa previsão de 2026
+│ Saída: pred_2027            │
+└─────────────────────────────┘
+
+Ano 2028:
+┌─────────────────────────────┐
+│ Entrada: fat_2024, 2025,    │
+│          pred_2026, pred_27 │  ← Usa previsões anteriores
+│ Saída: pred_2028            │
+└─────────────────────────────┘
+```
+
+**Implementação:**
+```python
+def shift_data_for_prediction(df_pivot, target_year):
+    # Desloca colunas: 2023→2022, 2024→2023, ...
+    # Usa previsão de 2026 como nova feature
+    # Recalcula Q1, Q2, Q3, ps, ot
+    return df_shifted
+```
+
+**Limitações:**
+- Erro acumula a cada ano futuro
+- Confiança diminui com horizonte de tempo
+- Recomendado: máximo 2-3 anos de projeção
+
+---
+
+## 🔧 Desenvolvimento e Manutenção
+
+### Como Modificar o Modelo
+
+#### **1. Adicionar Novas Features**
+
+Edite a função `encode_and_normalize_data()` em `1_📚_Tiragem.py`:
+
+```python
+# Exemplo: Adicionar crescimento percentual
+df_pivot['crescimento_2024_2025'] = (
+    (df_pivot['fat_2025'] - df_pivot['fat_2024']) / df_pivot['fat_2024']
+)
+
+# Adicionar à lista de features
+features = ['livro_encoded', 'Q1', 'Q2', 'Q3', 'ps', 'ot',
+            'fat_2022', 'fat_2023', 'fat_2024', 'fat_2025',
+            'crescimento_2024_2025']  # ← Nova feature
+```
+
+#### **2. Modificar Hiperparâmetros**
+
+Edite a função `train_xgboost_with_tuning()` em `1_📚_Tiragem.py`:
+
+```python
+# Etapa 1: Adicionar novos valores
+param_grid_1 = {
+    'max_depth': [2, 3, 4, 5],        # ← Adicionado 5
+    'min_child_weight': [3, 5, 7, 10] # ← Adicionado 3
+}
+
+# Adicionar nova etapa (ex: learning_rate)
+param_grid_6 = {
+    'learning_rate': [0.001, 0.01, 0.1]
+}
+```
+
+#### **3. Alterar Filtros de Dados**
+
+Edite a função `prepare_pivot_data()` em `1_📚_Tiragem.py`:
+
+```python
+# Aumentar requisito de histórico
+anos_validos = df_pivot[anos].notna().sum(axis=1)
+df_pivot = df_pivot[anos_validos >= 3]  # ← Era 2, agora 3
+
+# Adicionar filtro de valor mínimo
+df_pivot = df_pivot[df_pivot['fat_2025'] >= 100]  # ← Novo filtro
+```
+
+#### **4. Exportar Features Importantes**
+
+Adicione após o treinamento:
+
+```python
+import matplotlib.pyplot as plt
+from xgboost import plot_importance
+
+# Plot de importância
+plot_importance(model, max_num_features=10)
+plt.savefig('models/feature_importance.png')
+plt.close()
+
+# Export para CSV
+feature_importance = pd.DataFrame({
+    'feature': features,
+    'importance': model.feature_importances_
+}).sort_values('importance', ascending=False)
+feature_importance.to_csv('models/feature_importance.csv', index=False)
+```
+
+### Como Adicionar Novos Dados
+
+#### **1. Atualizar CSV Original**
+
+Edite `data/TiragemDados.csv`:
+
+```csv
+NOME TRATADO,ANO LETIVO,QTD_FINAL
+MATEMÁTICA - 6º ANO,2026,5650  ← Adicionar linha com ano novo
+```
+
+#### **2. Retreinar o Modelo**
+
+Execute na interface:
+
+```
+1. Clique em "🚀 Treinar Modelo XGBoost"
+2. Aguarde o treinamento (2-5 min)
+3. O modelo incorpora automaticamente os novos dados
+```
+
+#### **3. Ajustar Ano Alvo**
+
+Se quiser prever 2027 ao invés de 2026, edite `1_📚_Tiragem.py`:
+
+```python
+# Linha ~50 (na função prepare_pivot_data)
+target = 'fat_2027'  # ← Era 'fat_2026'
+
+# Linha ~100 (na função train_xgboost)
+X = df_encoded.drop(columns=['fat_2027'])  # ← Era 'fat_2026'
+y = df_encoded['fat_2027']                # ← Era 'fat_2026'
+```
+
+### Executar Testes Automatizados
+
+```bash
+# Teste completo do fluxo
+python -m pytest __tests__/test_full_flow.py
+
+# Teste de previsões
+python -m pytest __tests__/test_predictions.py
+
+# Teste de integração
+python -m pytest __tests__/test_integration.py
+
+# Todos os testes
+python -m pytest __tests__/
+```
+
+---
+
+## 📚 Referências e Glossário
+
+### Referências Técnicas
+
+1. **Chen, T., & Guestrin, C. (2016)**. *XGBoost: A Scalable Tree Boosting System*. In Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining (pp. 785-794).
+   - Artigo original do XGBoost
+   - [Link](https://arxiv.org/abs/1603.02754)
+
+2. **Documentação Oficial XGBoost**
+   - [https://xgboost.readthedocs.io/](https://xgboost.readthedocs.io/)
+   - Parâmetros, exemplos, tutoriais
+
+3. **Streamlit Documentation**
+   - [https://docs.streamlit.io/](https://docs.streamlit.io/)
+   - Componentes de interface, cache, multi-page apps
+
+4. **Scikit-learn GridSearchCV**
+   - [https://scikit-learn.org/stable/modules/grid_search.html](https://scikit-learn.org/stable/modules/grid_search.html)
+   - Otimização de hiperparâmetros
+
+### Glossário
+
+| Termo | Significado |
+|-------|-------------|
+| **XGBoost** | Extreme Gradient Boosting - Algoritmo de ML baseado em árvores |
+| **GridSearchCV** | Busca exaustiva de hiperparâmetros com validação cruzada |
+| **Cross-Validation** | Técnica para avaliar generalização do modelo (5-fold = 5 partições) |
+| **Early Stopping** | Para treinamento automaticamente quando não há melhoria |
+| **Overfitting** | Modelo decora dados de treino, mas falha em novos dados |
+| **Regularização** | Penalização para reduzir complexidade e evitar overfitting |
+| **Feature Engineering** | Criação de variáveis (features) a partir dos dados brutos |
+| **Label Encoding** | Conversão de categorias (texto) para números inteiros |
+| **StandardScaler** | Normalização para média=0 e desvio padrão=1 |
+| **R² Score** | Coeficiente de determinação (0 a 1, quanto maior melhor) |
+| **MAE** | Mean Absolute Error - Erro médio absoluto |
+| **RMSE** | Root Mean Squared Error - Raiz do erro quadrático médio |
+| **Rolling Window** | Técnica de deslizar janela temporal para previsões futuras |
+| **Pivot Table** | Transformação de dados longos para formato matricial |
+| **Quartis (Q1, Q2, Q3)** | Divisão de dados em 4 partes iguais (25%, 50%, 75%) |
+| **Outliers** | Valores extremos que fogem do padrão |
+| **Box Plot** | Gráfico que mostra quartis, mediana, outliers e média |
+
+### Siglas e Abreviações
+
+- **ML**: Machine Learning (Aprendizado de Máquina)
+- **CSV**: Comma-Separated Values (Valores Separados por Vírgula)
+- **IQR**: Interquartile Range (Amplitude Interquartil = Q3 - Q1)
+- **L1/L2**: Normas de regularização (Lasso / Ridge)
+- **CV**: Cross-Validation (Validação Cruzada)
+- **MSE**: Mean Squared Error (Erro Quadrático Médio)
+- **API**: Application Programming Interface
+- **UI**: User Interface (Interface do Usuário)
+
+---
+
+## 📄 Licença
+
+Este projeto está sob a licença **MIT License**.
+
+---
+
+## 👥 Contato e Suporte
+
+Para dúvidas, sugestões ou reportar problemas:
+
+- **Issues:** Abra uma issue no repositório
+- **Email:** [seu-email@example.com]
+- **Documentação:** Este README + notebooks em `notebooks/`
+
+---
+
+**Desenvolvido com ❤️ para otimização de tiragem de livros didáticos**
 - **MAE = 1,523**: Metade das previsões erram por menos de 1.523 unidades
 - **R² = 0.8542**: O modelo explica **85.42%** da variância dos dados
 - **R² > 0.80**: Considerado **excelente** para previsão de séries temporais
