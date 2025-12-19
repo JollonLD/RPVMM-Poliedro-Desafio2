@@ -774,7 +774,7 @@ Este projeto está sob a licença **MIT License**.
 Para dúvidas, sugestões ou reportar problemas:
 
 - **Issues:** Abra uma issue no repositório
-- **Email:** [seu-email@example.com]
+- **Email:** [jonas.durao@unifesp.br]
 - **Documentação:** Este README + notebooks em `notebooks/`
 
 ---
